@@ -55,5 +55,5 @@ error_log
 !/uploads/produtos/.gitkeep
 /cache/
 
-# Arquivo de configuração (descomente se desejar manter apenas no servidor)
-# config.php
+# Credenciais do banco: só no servidor e na máquina de cada dev
+config.local.php
