@@ -14,8 +14,10 @@ function getDB(): PDO {
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
         } catch (PDOException $e) {
+            // O erro técnico vai só para o log do servidor (pode conter usuário/host do banco).
+            error_log('farm3d: falha ao conectar no banco: ' . $e->getMessage());
             http_response_code(500);
-            die("Falha ao conectar no banco de dados: " . $e->getMessage() . "<br><br>Verifique as credenciais no arquivo <b>config.php</b> do servidor.");
+            die("Falha ao conectar no banco de dados.<br><br>Verifique as credenciais no arquivo <b>config.local.php</b> do servidor.");
         }
     }
     return $pdo;
