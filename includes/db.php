@@ -5,7 +5,7 @@ function getDB(): PDO {
     static $pdo = null;
     if ($pdo === null) {
         if (!defined('DB_HOST')) {
-            die("Erro: Arquivo config.php não encontrado ou incompleto.");
+            die("Erro: config.local.php incompleto (faltam as credenciais do banco).");
         }
         $dsn = 'mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=' . DB_CHARSET;
         try {

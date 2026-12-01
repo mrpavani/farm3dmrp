@@ -30,6 +30,14 @@ $localExp = var_export($local, true);
 [$cod, $saida] = roda("<?php \$_SERVER['HTTP_HOST']='farm.exemplo.com.br'; define('FARM_FORCAR_PRODUCAO', true); define('FARM_CONFIG_LOCAL', $localExp); require $config; echo DB_NAME;", $tmp);
 if ($cod !== 0 || trim($saida) !== 'banco_teste') $falhas[] = 'B';
 
+// Caso C: senha errada → mensagem aponta config.local.php e não mostra o erro técnico do banco
+$ruim = $tmp . DIRECTORY_SEPARATOR . 'config.ruim.php';
+file_put_contents($ruim, "<?php define('DB_HOST','127.0.0.1;port=1'); define('DB_NAME','x'); define('DB_USER','x'); define('DB_PASS','x');");
+$ruimExp = var_export($ruim, true);
+$db = var_export($raiz . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'db.php', true);
+[$cod, $saida] = roda("<?php define('FARM_CONFIG_LOCAL', $ruimExp); ini_set('error_log', " . var_export($tmp . DIRECTORY_SEPARATOR . 'erro.log', true) . "); require $db; getDB();", $tmp);
+if (strpos($saida, 'config.local.php') === false || strpos($saida, 'SQLSTATE') !== false) $falhas[] = 'C';
+
 array_map('unlink', glob($tmp . DIRECTORY_SEPARATOR . '*'));
 rmdir($tmp);
 
