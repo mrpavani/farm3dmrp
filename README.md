@@ -9,10 +9,9 @@ quem criou cada pedido e quem registrou cada produção.
 
 ```
 pedidos3d/
-├── atualizar_banco_producao.sql ← script idempotente consolidado para produção (phpMyAdmin)
-├── schema_producao_limpo.sql    ← criação do banco limpo do zero (14 tabelas)
-├── limpar_banco_producao.sql    ← limpeza de dados de teste (mantém administradores)
-├── migrate.php                  ← migração e atualização automática via navegador
+├── database/                    ← scripts SQL e migrações (bloqueada para a web)
+├── tools/verificar.php          ← confere de fora a segurança do site publicado
+├── migrate.php                  ← migrações antigas (até a 017); só administrador, com confirmação
 ├── database/
 │   └── migrations/              ← histórico de migrações (001 a 013) e schemas legados
 ├── config.php                   ← credenciais locais do banco
@@ -46,17 +45,17 @@ pedidos3d/
 ## Como instalar ou atualizar o banco
 
 1. **Em Produção ou Atualização:**
-   - **Opção 1 (phpMyAdmin):** Execute o arquivo `atualizar_banco_producao.sql` no phpMyAdmin. Ele é 100% não-destrutivo e seguro.
-   - **Opção 2 (Navegador):** Acesse `https://seusite.com.br/migrate.php`.
+   - Pelo phpMyAdmin, **depois do backup**: `database/atualizar_banco_producao.sql` e, em ordem, as migrações de `database/migrations/`.
 2. **Nova Instalação do Zero:**
-   - Suba o banco: `mysql -u root -p < schema_producao_limpo.sql`.
+   - Suba o banco: `mysql -u root -p < database/schema_producao_limpo.sql`.
 
 2. Edite `config.php` com o usuário/senha do seu MySQL.
 3. Rode num servidor PHP 8+ (Apache/Nginx) ou localmente:
    `php -S localhost:8000` dentro da pasta.
 4. Acesse `http://localhost:8000/` e entre com o administrador inicial:
-   **login `admin@mail.com` / senha `A123456`** — troque a senha no primeiro
-   acesso (Usuários → Editar). Os demais usuários são cadastrados pelo admin.
+   o administrador inicial que o script cria (veja o fim de `schema_producao_limpo.sql`)
+   e **troque a senha no primeiro acesso** (Usuários → Editar). Os demais usuários
+   são cadastrados pelo admin.
 
 ## Interface
 

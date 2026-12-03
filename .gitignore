@@ -3,14 +3,19 @@ vendor/
 
 # Banco de Dados e Scripts SQL (não enviados para produção via repositório)
 *.sql
-!atualizar_banco_producao.sql
-!schema_producao_limpo.sql
-!limpar_banco_producao.sql
+!database/atualizar_banco_producao.sql
+!database/schema_producao_limpo.sql
+!database/limpar_banco_producao.sql
+# Migrações novas (018 em diante) e os seus desfazer vão para o Git
+!database/migrations/migracao_01[89]_*.sql
+!database/migrations/migracao_0[2-9][0-9]_*.sql
 
 
 # Scripts de desenvolvimento local e temporários (não utilizados em produção)
 config_producao.php
 migrate_local.php
+# Apaga o banco: fica só na máquina de quem desenvolve, nunca no servidor
+zerar_banco.php
 test_*.php
 teste_*.php
 *.bak

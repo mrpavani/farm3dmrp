@@ -2,11 +2,13 @@
 // ============================================================
 // Script de Migração e Atualização do Banco de Dados (Web)
 // Sistema: Fábrica 3D (MRP / Gestão de Impressão 3D)
-// Acesse este arquivo pelo navegador: https://seusite.com.br/migrate.php
+// Só administradores, e só executa depois de confirmar (POST).
+// As migrações novas (018 em diante) rodam pelo phpMyAdmin, não por aqui.
 // ============================================================
 
-require_once __DIR__ . '/includes/db.php';
-$pdo = getDB();
+require_once __DIR__ . '/includes/auth.php';
+exigirAdminPagina();
+$executar = $_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['confirmar']);
 
 ?>
 <!DOCTYPE html>
@@ -31,7 +33,18 @@ $pdo = getDB();
 <body>
 <div class="container">
     <h1>🚀 Atualização e Migração do Banco de Dados</h1>
+<?php if (!$executar): ?>
+    <p>Esta página aplica as migrações antigas (até a 017). Faça o backup do banco antes.</p>
+    <form method="post">
+        <label><input type="checkbox" name="confirmar" value="1" required> Fiz o backup e quero executar</label>
+        <div class="actions"><button type="submit" class="btn" style="border:0;cursor:pointer;">Executar migração</button></div>
+    </form>
+</div>
+</body>
+</html>
+<?php exit; endif; ?>
 <?php
+$pdo = getDB();
 
 function execSafe($pdo, $sql, $sucessoMsg, $warningMsg = '') {
     try {
@@ -400,15 +413,6 @@ try {
     echo "<div class='msg ok'>✅ View de estoque consolidado e alertas por cor sincronizada (migração 017).</div>";
 } catch (PDOException $e) {}
 
-// 15. Administrador padrão
-try {
-    $pdo->exec("
-        INSERT INTO usuarios (id, nome, login, senha_hash, admin, ativo)
-        VALUES (1, 'Administrador', 'admin@mail.com', '$2y$12$c9jgI75ewT6lyFbhBP0z6O0MVaa2sO6A3wPjO8Ml3mMY1P.CwH8fG', 1, 1)
-        ON DUPLICATE KEY UPDATE admin = 1, ativo = 1
-    ");
-    echo "<div class='msg ok'>✅ Usuário Administrador (admin@mail.com) assegurado com permissões totais.</div>";
-} catch (PDOException $e) {}
 
 ?>
     <h2>🎉 Migração concluída com sucesso!</h2>
