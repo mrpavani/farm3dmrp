@@ -28,6 +28,10 @@ O `config.php` vai para o Git **sem senha**. Ele carrega o `config.local.php`, q
 
 ## Verificação
 
-- `php tests/config_test.php` deve imprimir `OK`.
+- `php tests/rodar.php` deve terminar com `OK`. Ele roda todos os `tests/*_test.php`.
+  - O nome do banco local de testes precisa terminar em `_teste`. A credencial fica em `tests/config_teste.local.php`, que está fora do Git. O modelo está em `config.local.exemplo.php`.
+  - `recriaBanco()` monta o banco com `tests/fixtures/estrutura_producao.sql`, que é a estrutura real de produção, e depois aplica as migrações 018 em diante. Para atualizar a estrutura, rode `php tests/gerar_estrutura.php <exportação só da estrutura>`.
+  - `tests/contrato_test.php` garante que nenhuma chave que as telas recebem some das respostas da API. O contrato fica em `tests/fixtures/contrato_rotas.json` e só é regravado com o código de **antes** de uma mudança, por `php tests/contrato.php gravar`.
+- Logado, `api/conferencia.php` mostra o resultado dos `database/conferir_*.sql`. Quando tudo bate, a resposta traz `ok: true`.
 - `php -l <arquivo>` em cada PHP alterado.
 - A pasta `tests/` é bloqueada para a web por `.htaccess` e roda só pela linha de comando.

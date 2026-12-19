@@ -47,6 +47,9 @@ item('zerar_banco.php não existe', $c === 404, "deu $c");
 [$c, $l] = pedir("$base/migrate.php");
 item('migrate.php sem login manda para o login', vaiParaLogin($c, $l), "deu $c $l");
 
+[$c] = pedir("$base/api/conferencia.php");
+item('api/conferencia.php sem login dá 401', $c === 401, "deu $c");
+
 foreach (['atualizar_banco_producao.sql', 'schema_producao_limpo.sql', 'limpar_banco_producao.sql'] as $arq) {
     [$c] = pedir("$base/$arq");
     item("$arq na raiz não existe", $c === 404 || $c === 403, "deu $c");

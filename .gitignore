@@ -9,6 +9,9 @@ vendor/
 # Migrações novas (018 em diante) e os seus desfazer vão para o Git
 !database/migrations/migracao_01[89]_*.sql
 !database/migrations/migracao_0[2-9][0-9]_*.sql
+# Conferências (só SELECT) e a estrutura usada pelos testes
+!database/conferir_*.sql
+!tests/fixtures/*.sql
 
 
 # Scripts de desenvolvimento local e temporários (não utilizados em produção)
@@ -62,3 +65,6 @@ error_log
 
 # Credenciais do banco: só no servidor e na máquina de cada dev
 config.local.php
+
+# Credencial do banco local de testes (só na máquina de quem desenvolve)
+tests/*.local.php

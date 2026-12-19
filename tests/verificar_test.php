@@ -73,7 +73,11 @@ foreach (['tests', 'database', 'tools'] as $pasta) {
 [$cod] = pede("$base/tools/verificar.php");
 if ($cod !== 404) $falhas[] = "tools/verificar.php pela web deu $cod (esperado 404)";
 
-// 6. tools/verificar.php contra o servidor local (sem .htaccess) sai com tudo certo
+// 6. A conferência pela web exige login
+[$cod] = pede("$base/api/conferencia.php");
+if ($cod !== 401) $falhas[] = "api/conferencia.php sem login deu $cod (esperado 401)";
+
+// 7. tools/verificar.php contra o servidor local (sem .htaccess) sai com tudo certo
 $p = proc_open([PHP_BINARY, "$raiz/tools/verificar.php", $base, '--sem-htaccess'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pp);
 $saida = stream_get_contents($pp[1]) . stream_get_contents($pp[2]);
 fclose($pp[1]); fclose($pp[2]);
