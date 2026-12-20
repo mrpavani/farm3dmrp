@@ -21,13 +21,13 @@ PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- lista para o dono: filamentos que ficam com o estoque atual (a cor teve lançamento depois da migração)
 SET @s = (SELECT IF((SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'migracao_018_antes') > 0,
-  'SELECT f.`id`, f.`nome`, f.`marca`, f.`tipo`, f.`cor`, a.`estoque_gramas` AS `antes_da_018`, f.`estoque_gramas` AS `fica` FROM `filamentos` f JOIN `migracao_018_antes` a ON a.`filamento_id` = f.`id` WHERE EXISTS (SELECT 1 FROM `filamento_movimentacoes` m WHERE (m.`saldo_id` = f.`saldo_id` OR m.`filamento_id` = f.`id`) AND COALESCE(m.`observacoes`, '''') <> ''Saldo inicial (migração 018)'') ORDER BY f.`cor`, f.`id`',
+  'SELECT f.`id`, f.`nome`, f.`marca`, f.`tipo`, f.`cor`, a.`estoque_gramas` AS `antes_da_018`, f.`estoque_gramas` AS `fica` FROM `filamentos` f JOIN `migracao_018_antes` a ON a.`filamento_id` = f.`id` WHERE EXISTS (SELECT 1 FROM `filamento_movimentacoes` m WHERE m.`saldo_id` = f.`saldo_id` AND COALESCE(m.`observacoes`, '''') <> ''Saldo inicial (migração 018)'') ORDER BY f.`cor`, f.`id`',
   'SELECT 1 AS `nada_a_listar` FROM DUAL WHERE 1 = 0'));
 PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 2. Saldos de volta, só onde não houve lançamento depois da migração
 SET @s = (SELECT IF((SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'migracao_018_antes') > 0,
-  'UPDATE `filamentos` f JOIN `migracao_018_antes` a ON a.`filamento_id` = f.`id` SET f.`estoque_gramas` = a.`estoque_gramas` WHERE NOT EXISTS (SELECT 1 FROM `filamento_movimentacoes` m WHERE (m.`saldo_id` = f.`saldo_id` OR m.`filamento_id` = f.`id`) AND COALESCE(m.`observacoes`, '''') <> ''Saldo inicial (migração 018)'')', 'SELECT 1'));
+  'UPDATE `filamentos` f JOIN `migracao_018_antes` a ON a.`filamento_id` = f.`id` SET f.`estoque_gramas` = a.`estoque_gramas` WHERE NOT EXISTS (SELECT 1 FROM `filamento_movimentacoes` m WHERE m.`saldo_id` = f.`saldo_id` AND COALESCE(m.`observacoes`, '''') <> ''Saldo inicial (migração 018)'')', 'SELECT 1'));
 PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 3. Movimentos de saldo inicial

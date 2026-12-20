@@ -111,7 +111,7 @@ caso('018 parada no meio: rodar de novo completa a carga', function () use ($pdo
     cenario017($pdo);
     aplicarSql($pdo, M018);
     // Simula parada depois de criar os grupos: sem custo, sem saldo inicial, estoque antigo, sem marca de fim
-    $pdo->exec("DELETE FROM configuracoes WHERE chave = 'carga_018'");
+    $pdo->exec("DELETE FROM configuracoes WHERE chave IN ('carga_018', 'versao_banco')");
     $pdo->exec("DELETE FROM filamento_movimentacoes WHERE observacoes = 'Saldo inicial (migração 018)'");
     $pdo->exec('UPDATE filamento_saldos SET custo_medio_g = 0, custo_estimado = 0');
     $pdo->exec('UPDATE filamentos f JOIN migracao_018_antes a ON a.filamento_id = f.id SET f.estoque_gramas = a.estoque_gramas');
@@ -142,6 +142,20 @@ caso('desfazer depois de uso: cor com lançamento fica com o estoque atual; carr
     $gen = $pdo->query("SELECT cor, tipo, ativo FROM filamentos WHERE id = {$id['generico']}")->fetch();
     igual(['Padrão', 'PLA', 1], [$gen['cor'], $gen['tipo'], (int) $gen['ativo']], 'Genérica volta ativa');
     igual('', (string) $pdo->query("SELECT cor FROM filamentos WHERE id = $semCor")->fetchColumn(), 'Carretel de marca volta à cor de antes');
+});
+
+caso('desfazer: carretel com histórico antigo e nada depois volta ao valor de antes; total do grupo igual', function () use ($pdo) {
+    $id = cenario017($pdo);
+    // movimento antigo (antes da 018, sem saldo_id) no Branco B
+    inserir($pdo, 'filamento_movimentacoes', ['filamento_id' => $id['branco_pla_b'], 'tipo' => 'compra', 'gramas' => 200, 'saldo_anterior_gramas' => 0, 'saldo_posterior_gramas' => 200, 'observacoes' => 'compra antiga']);
+    $antes = $pdo->query('SELECT id, estoque_gramas FROM filamentos ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR);
+    aplicarSql($pdo, M018);
+    aplicarSql($pdo, D018);
+    igual($antes, $pdo->query('SELECT id, estoque_gramas FROM filamentos ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR));
+    // a lista de antes do desfazer não acusa nada quando ninguém usou o sistema
+    aplicarSql($pdo, M018);
+    $r = conferir($pdo, __DIR__ . '/../database/antes_de_desfazer_018.sql');
+    igual([], array_merge(...array_values($r['listas'])));
 });
 
 caso('API de filamentos responde 503 com versao_banco 17', function () use ($pdo) {

@@ -87,7 +87,8 @@ PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 4. Carga inicial (só se ainda não terminou). Cada passo pode rodar de novo:
 -- se o phpMyAdmin parar no meio, rodar a migração outra vez completa a carga.
 -- Cor vazia, "Padrão" e "Padrão / Única" viram "Sem cor definida" (igual ao código).
-SET @carga_pendente = (SELECT COUNT(*) = 0 FROM `configuracoes` WHERE `chave` = 'carga_018');
+-- (banco onde a 018 já terminou tem versao_banco: nunca refaz a carga)
+SET @carga_pendente = (SELECT COUNT(*) = 0 FROM `configuracoes` WHERE `chave` IN ('carga_018', 'versao_banco'));
 
 INSERT INTO `migracao_018_antes` (`filamento_id`, `estoque_gramas`)
 SELECT f.`id`, f.`estoque_gramas` FROM `filamentos` f
