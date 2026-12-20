@@ -61,6 +61,15 @@ function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
         $p['peso_gramas'] = $pesoPeca;
         $p['tempo_producao_segundos'] = $tempoPeca;
         $p['tempo_formatado'] = formatarTempoHHMMSS($tempoPeca);
+        // Por unidade no banco (migração 019); o conjunto da receita é unidade × quantidade
+        $p['peso_conjunto_gramas'] = round($pesoPeca * $porUnidade, 2);
+        $p['tempo_conjunto_segundos'] = $tempoPeca * $porUnidade;
+        $p['tempo_conjunto_formatado'] = formatarTempoHHMMSS($tempoPeca * $porUnidade);
+        foreach ($p['cores'] as &$cc) {
+            $cc['peso_conjunto_gramas'] = $cc['peso_gramas'] !== null ? round((float) $cc['peso_gramas'] * $porUnidade, 2) : null;
+            $cc['tempo_conjunto_segundos'] = $cc['tempo_producao_segundos'] !== null ? (int) $cc['tempo_producao_segundos'] * $porUnidade : null;
+        }
+        unset($cc);
 
         $pesoTotal1un += $pesoPeca * $porUnidade;
         $tempoTotal1un += $tempoPeca * $porUnidade;
@@ -98,17 +107,17 @@ function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
         $tempoPeca = (int) $p['tempo_producao_segundos'];
         $pesoPeca = (float) $p['peso_gramas'];
 
-        $tempoPecaMetaTotal = $tempoPeca * $meta;
+        $tempoPecaMetaTotal = $tempoPeca * $porUnidade * $meta;
         $p['tempo_meta_total_segundos'] = $tempoPecaMetaTotal;
         $p['tempo_meta_total_formatado'] = formatarTempoHHMMSS($tempoPecaMetaTotal);
         $tempoMetaBruto += $tempoPecaMetaTotal;
 
-        $tempoFaltantePeca = (int) round($tempoPeca * ($p['faltam_para_meta'] / $porUnidade));
+        $tempoFaltantePeca = (int) round($tempoPeca * $p['faltam_para_meta']);
         $p['tempo_meta_faltante_segundos'] = $tempoFaltantePeca;
         $p['tempo_meta_faltante_formatado'] = formatarTempoHHMMSS($tempoFaltantePeca);
         $tempoMetaFaltante += $tempoFaltantePeca;
 
-        $pesoFaltantePeca = (float) ($pesoPeca * ($p['faltam_para_meta'] / $porUnidade));
+        $pesoFaltantePeca = (float) ($pesoPeca * $p['faltam_para_meta']);
         $pesoMetaFaltante += $pesoFaltantePeca;
 
         $cores = $p['cores'] ?? [];
@@ -117,7 +126,7 @@ function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
             foreach ($cores as $c) {
                 $cNome = trim((string) $c['cor']) ?: 'qualquer cor';
                 $pCor = $c['peso_gramas'] !== null ? (float) $c['peso_gramas'] : ($pesoPeca > 0 ? ($pesoPeca / $qtdCores) : 0.0);
-                $coresConsumoFaltante[$cNome] = ($coresConsumoFaltante[$cNome] ?? 0.0) + ($pCor * ($p['faltam_para_meta'] / $porUnidade));
+                $coresConsumoFaltante[$cNome] = ($coresConsumoFaltante[$cNome] ?? 0.0) + ($pCor * $p['faltam_para_meta']);
             }
         }
     }
@@ -307,6 +316,7 @@ if ($method === 'POST') {
         $nome = trim($item['nome'] ?? '');
         if ($nome === '') continue;
 
+        $item = pecaEntradaPorUnidade($item);
         $foto = trim($item['foto'] ?? '');
         $pesoPeca = max(0.0, (float) ($item['peso_gramas'] ?? 0));
         $tempoPeca = converterParaSegundos($item['tempo_producao_segundos'] ?? ($item['tempo'] ?? 0));

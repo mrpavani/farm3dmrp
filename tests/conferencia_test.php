@@ -43,7 +43,7 @@ caso('conferirTudo junta os arquivos e marca ok = false com falha', function () 
     unlink("$tmp/conferir_901.sql");
     $r = conferirTudo($pdo, $tmp);
     igual(false, $r['ok']);
-    igual(18, $r['versao_banco']);
+    igual(ultimaMigracao(), $r['versao_banco']);
     igual('conferir_900.sql', $r['falhas'][0]['arquivo']);
 });
 

@@ -301,7 +301,9 @@ function aplicarSql(PDO $pdo, string $arquivo): void {
     if (!preg_match('/_teste$/', $nome)) throw new RuntimeException('Recuso rodar testes fora de um banco _teste');
     foreach (comandosSql((string) file_get_contents($arquivo)) as $cmd) {
         try {
-            $pdo->exec($cmd);
+            // SELECT no fim de um script (lista para o dono): lê e descarta o resultado
+            if (preg_match('/^\s*SELECT\b/i', $cmd)) $pdo->query($cmd)->fetchAll();
+            else $pdo->exec($cmd);
         } catch (PDOException $e) {
             throw new RuntimeException(basename($arquivo) . ': ' . $e->getMessage() . "\nComando: " . substr($cmd, 0, 300));
         }
@@ -330,4 +332,13 @@ function usarCodigoDoFarm(): void {
         . ' define("DB_PASS", ' . var_export($cfg['senha'], true) . ');');
     register_shutdown_function(fn() => @unlink($arq));
     define('FARM_CONFIG_LOCAL', $arq);
+}
+
+// Número da última migração em database/migrations (a versão que recriaBanco() deixa no banco).
+function ultimaMigracao(): int {
+    $n = 0;
+    foreach (glob(RAIZ_FARM . '/database/migrations/migracao_0[0-9][0-9]_*.sql') as $m) {
+        if (!str_ends_with($m, '_desfazer.sql')) $n = max($n, (int) substr(basename($m), 9, 3));
+    }
+    return $n;
 }

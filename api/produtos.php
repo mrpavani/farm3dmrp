@@ -124,6 +124,13 @@ if ($method === 'GET') {
                 $somaTempo += (int)$pec['tempo_producao_segundos'] * $qPec;
                 $pec['tempo_formatado'] = formatarTempoHHMMSS((int)$pec['tempo_producao_segundos']);
                 $pec['cores'] = $coresPorPeca[(int)$pec['id']] ?? [];
+                // Por unidade no banco (migração 019); o conjunto da receita é unidade × quantidade
+                $pec['peso_conjunto_gramas'] = round((float)$pec['peso_gramas'] * $qPec, 2);
+                $pec['tempo_conjunto_segundos'] = (int)$pec['tempo_producao_segundos'] * $qPec;
+                foreach ($pec['cores'] as &$pcc) {
+                    $pcc['peso_conjunto_gramas'] = $pcc['peso_gramas'] !== null ? round((float)$pcc['peso_gramas'] * $qPec, 2) : null;
+                }
+                unset($pcc);
             }
             unset($pec);
 
@@ -252,6 +259,7 @@ if ($method === 'POST') {
     $pecasEntrada = is_array($raw['pecas'] ?? null) ? $raw['pecas'] : [];
     $pecasValidas = [];
     foreach ($pecasEntrada as $item) {
+        $item = pecaEntradaPorUnidade($item);
         $pNome = trim($item['nome'] ?? '');
         if ($pNome === '') continue;
 
@@ -277,7 +285,7 @@ if ($method === 'POST') {
         }
 
         $pPeso = count($coresItemValidas) > 0 && $somaCoresPeso > 0
-            ? round($somaCoresPeso, 2)
+            ? round($somaCoresPeso, 3)
             : max(0.0, (float)($item['peso_gramas'] ?? 0));
         $pTempo = converterParaSegundos($item['tempo_producao_segundos'] ?? ($item['tempo'] ?? 0));
         $pQtd = max(1, (int)($item['quantidade'] ?? 1));
@@ -486,6 +494,7 @@ if ($method === 'PUT') {
         // Usuário enviou lista de peças explicitamente
         $pecasValidas = [];
         foreach ($pecasEntrada as $item) {
+        $item = pecaEntradaPorUnidade($item);
             $pNome = trim($item['nome'] ?? '');
             if ($pNome === '') continue;
 
@@ -512,7 +521,7 @@ if ($method === 'PUT') {
             }
 
             $pPeso = count($coresItemValidas) > 0 && $somaCoresPeso > 0
-                ? round($somaCoresPeso, 2)
+                ? round($somaCoresPeso, 3)
                 : max(0.0, (float)($item['peso_gramas'] ?? 0));
             $pTempo = converterParaSegundos($item['tempo_producao_segundos'] ?? ($item['tempo'] ?? 0));
             $pQtd = max(1, (int)($item['quantidade'] ?? 1));

@@ -937,3 +937,34 @@ function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
         'produtos' => $produtosDetalhados,
     ];
 }
+
+/**
+ * Peça vinda de uma tela ou API: o banco guarda peso e tempo POR UNIDADE
+ * (migração 019). Quem manda o CONJUNTO da receita (ex.: 4 parafusos = 12 g)
+ * usa peso_conjunto_gramas / tempo_conjunto_segundos; aqui vira 3 g cada.
+ * Sem os campos de conjunto, peso_gramas e tempo_producao_segundos já são por unidade.
+ */
+function pecaEntradaPorUnidade(array $item): array {
+    $qtd = max(1, (int) ($item['quantidade'] ?? 1));
+    $tem = fn($a, $k) => isset($a[$k]) && $a[$k] !== '' && $a[$k] !== null;
+    if ($tem($item, 'peso_conjunto_gramas')) {
+        $item['peso_gramas'] = round(max(0.0, (float) $item['peso_conjunto_gramas']) / $qtd, 3);
+    }
+    if ($tem($item, 'tempo_conjunto_segundos')) {
+        $item['tempo_producao_segundos'] = (int) round(converterParaSegundos($item['tempo_conjunto_segundos']) / $qtd);
+        unset($item['tempo']);
+    }
+    if (is_array($item['cores'] ?? null)) {
+        foreach ($item['cores'] as &$c) {
+            if (!is_array($c)) continue;
+            if ($tem($c, 'peso_conjunto_gramas')) {
+                $c['peso_gramas'] = round(max(0.0, (float) $c['peso_conjunto_gramas']) / $qtd, 3);
+            }
+            if ($tem($c, 'tempo_conjunto_segundos')) {
+                $c['tempo_producao_segundos'] = (int) round(converterParaSegundos($c['tempo_conjunto_segundos']) / $qtd);
+            }
+        }
+        unset($c);
+    }
+    return $item;
+}

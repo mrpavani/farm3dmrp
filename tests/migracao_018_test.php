@@ -104,7 +104,7 @@ caso('API de filamentos responde 503 com versao_banco 17', function () use ($pdo
         $pdo->exec("UPDATE configuracoes SET valor = '17' WHERE chave = 'versao_banco'");
         $r = pedeApi($srv, 'POST', 'api/filamentos.php', ['nome' => 'X', 'marca' => 'Y', 'cor' => 'Verde']);
         igual(503, $r['status']);
-        igual('Banco desatualizado: falta rodar a migração 018.', $r['json']['erro'] ?? null);
+        igual('Banco desatualizado: falta rodar as migrações 018 a 019.', $r['json']['erro'] ?? null);
         igual(0, (int) $pdo->query("SELECT COUNT(*) FROM filamentos WHERE cor = 'Verde'")->fetchColumn(), 'Nada gravado');
         igual(200, pedeApi($srv, 'GET', 'api/conferencia.php')['status'], 'A conferência abre mesmo assim');
     } finally {

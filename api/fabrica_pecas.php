@@ -100,8 +100,7 @@ if ($method === 'POST') {
                     $consumo[] = ['cor' => (string) $c['cor'], 'material' => $c['material'] ?? null, 'gramas' => round((float) $c['peso_gramas'] * $qtd, 2)];
                 }
             } elseif ($peca['peca_peso'] !== null && (float)$peca['peca_peso'] > 0) {
-                $porUn = max(1, (int)$peca['peca_qtd']);
-                $pesoUn = (float)$peca['peca_peso'] / $porUn;
+                $pesoUn = (float)$peca['peca_peso']; // por unidade (migração 019)
                 $primeira = $peca['cores'][0] ?? null;
                 $consumo[] = ['cor' => (string) ($primeira['cor'] ?? ''), 'material' => $primeira['material'] ?? null, 'gramas' => round($pesoUn * $qtd, 2)];
             }
@@ -523,10 +522,12 @@ if ($method === 'GET') {
             }
         }
 
+        // Peso e tempo cadastrados são POR UNIDADE da peça (migração 019); o conjunto
+        // da receita é unidade × quantidade por produto.
         $tempoPeca1un = (int) ($l['peca_tempo'] ?? 0);
         $pesoPeca1un = (float) ($l['peca_peso'] ?? 0);
-        $tempoUnitario = $porUnidade > 0 ? ($tempoPeca1un / $porUnidade) : 0;
-        $pesoUnitario = $porUnidade > 0 ? ($pesoPeca1un / $porUnidade) : 0;
+        $tempoUnitario = $tempoPeca1un;
+        $pesoUnitario = $pesoPeca1un;
         $tempoFilaSegundos = (int) round($tempoUnitario * $aImprimir);
         $pesoFilaGramas = round($pesoUnitario * $aImprimir, 2);
 
@@ -550,6 +551,8 @@ if ($method === 'GET') {
             'tempo_fila_segundos' => $tempoFilaSegundos,
             'tempo_fila_formatado' => formatarTempoHHMMSS($tempoFilaSegundos),
             'peso_gramas' => $pesoPeca1un,
+            'peso_conjunto_gramas' => round($pesoPeca1un * $porUnidade, 2),
+            'tempo_conjunto_segundos' => $tempoPeca1un * $porUnidade,
             'peso_fila_gramas' => $pesoFilaGramas,
             'estoque' => $estoquePeca,
             'rende' => intdiv(max(0, $estoquePeca), $porUnidade),
@@ -591,6 +594,8 @@ if ($method === 'GET') {
                 'peso_1un_gramas' => $pesoPeca1un,
                 'peso_unitario_gramas' => $pesoPeca1un,
                 'peso_total_gramas' => $pesoFilaGramas,
+                'peso_conjunto_gramas' => round($pesoPeca1un * $porUnidade, 2),
+                'tempo_conjunto_segundos' => $tempoPeca1un * $porUnidade,
                 'cor' => $corPrincipal,
                 'cores' => $coresFormatadas,
                 'proxima_entrega' => $produtos[$pid]['proxima_entrega'],

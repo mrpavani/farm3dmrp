@@ -3,7 +3,7 @@
 // Nesta etapa: só a trava de versão do banco.
 
 // Versão mínima do banco que este código exige. Sobe a cada migração nova.
-const VERSAO_BANCO_EXIGIDA = 18;
+const VERSAO_BANCO_EXIGIDA = 19;
 
 // Versão gravada pelas migrações (0 antes da 018, que cria a tabela configuracoes).
 function versaoBancoAtual(PDO $pdo): int {
@@ -16,15 +16,17 @@ function versaoBancoAtual(PDO $pdo): int {
     return $cache[$k] = $v;
 }
 
-function mensagemBancoDesatualizado(int $minima): string {
-    return sprintf('Banco desatualizado: falta rodar a migração %03d.', $minima);
+function mensagemBancoDesatualizado(int $minima, ?int $atual = null): string {
+    $primeira = max(18, ($atual ?? $minima - 1) + 1);
+    if ($primeira >= $minima) return sprintf('Banco desatualizado: falta rodar a migração %03d.', $minima);
+    return sprintf('Banco desatualizado: falta rodar as migrações %03d a %03d.', $primeira, $minima);
 }
 
 // Para antes de qualquer leitura ou gravação se o banco ainda não recebeu a migração.
 // API: 503 em JSON. Página: aviso simples, sem o resto da tela.
 function exigirVersaoBanco(int $minima = VERSAO_BANCO_EXIGIDA, bool $api = true): void {
     if (versaoBancoAtual(getDB()) >= $minima) return;
-    $msg = mensagemBancoDesatualizado($minima);
+    $msg = mensagemBancoDesatualizado($minima, versaoBancoAtual(getDB()));
     if ($api) jsonError($msg, 503);
     http_response_code(503);
     header('Content-Type: text/html; charset=utf-8');

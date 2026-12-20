@@ -146,13 +146,13 @@ function calcularCustoEstimadoFilamento(tipo, pesoTotal) {
                         temCoresDetalhadas = true;
                         const corNome = (c.cor || '').trim().toLowerCase();
                         const precoG = mapaCustosPorCor[corNome] || 0.0900;
-                        custoTotal += (cPeso * q) * precoG;
+                        custoTotal += cPeso * precoG; // gramas do conjunto
                     }
                 });
             } else {
                 const pPeso = parseFloat(pec.peso_gramas) || 0;
                 if (pPeso > 0) {
-                    custoTotal += (pPeso * q) * 0.0900;
+                    custoTotal += pPeso * 0.0900; // gramas do conjunto
                 }
             }
         });
@@ -457,6 +457,14 @@ function novaPecaModalProd(nome = '', qtd = 1, tempo = '00:00:00', peso = '') {
     };
 }
 
+// "4 un. = 12 g · 3 g cada" (peso do conjunto e de cada unidade)
+function textoConjuntoPeca(q, pesoConjunto) {
+    const br = (n, casas) => Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: casas });
+    const cj = Number(pesoConjunto) || 0;
+    if (q <= 1) return `${br(cj, 1)} g`;
+    return `${q} un. = ${br(cj, 1)} g · ${br(cj / q, 2)} g cada`;
+}
+
 function atualizarModoModalProduto() {
     const tipo = $('prodTipo') ? $('prodTipo').value : 'simples';
     const temPecas = tipo === 'composto';
@@ -511,14 +519,15 @@ function atualizarModoModalProduto() {
                     const cPeso = parseFloat(c.peso_gramas) || 0;
                     somaCores += cPeso;
                     const cNome = (c.cor || '').trim() || 'Padrão';
-                    resumoCoresGerais[cNome] = (resumoCoresGerais[cNome] || 0) + (cPeso * q);
+                    resumoCoresGerais[cNome] = (resumoCoresGerais[cNome] || 0) + cPeso;
                 });
                 pec.peso_gramas = somaCores > 0 ? (Math.round(somaCores * 100) / 100) : (pec.cores.some(c => c.peso_gramas !== '') ? 0 : '');
             } else if (parseFloat(pec.peso_gramas) > 0) {
-                resumoCoresGerais['Monocor'] = (resumoCoresGerais['Monocor'] || 0) + (parseFloat(pec.peso_gramas) * q);
+                resumoCoresGerais['Monocor'] = (resumoCoresGerais['Monocor'] || 0) + parseFloat(pec.peso_gramas);
             }
-            somaPeso += (parseFloat(pec.peso_gramas) || 0) * q;
-            somaTempo += (parseInt(pec.tempo_producao_segundos) || 0) * q;
+            // Na tela, peso e tempo da peça são do CONJUNTO (todas as unidades da receita)
+            somaPeso += (parseFloat(pec.peso_gramas) || 0);
+            somaTempo += (parseInt(pec.tempo_producao_segundos) || 0);
         });
 
         const pesoFormatado = somaPeso > 0 ? (Math.round(somaPeso * 10) / 10).toFixed(1) : (modalProdPecas.length ? '0.0' : inputPeso.value);
@@ -777,7 +786,7 @@ function atualizarCorPecaModal(pecaIdx, corIdx, campo, valor) {
         if (inputPesoPeca) inputPesoPeca.value = pec.peso_gramas !== '' ? pec.peso_gramas : '';
         const q = Math.max(1, parseInt(pec.quantidade) || 1);
         const subtotalEl = bloco.querySelector('.peca-subtotal-info strong');
-        if (subtotalEl) subtotalEl.textContent = ((parseFloat(pec.peso_gramas) || 0) * q).toFixed(1) + 'g';
+        if (subtotalEl) subtotalEl.textContent = textoConjuntoPeca(q, parseFloat(pec.peso_gramas) || 0);
     }
 
     atualizarModoModalProduto();
@@ -804,18 +813,18 @@ function renderizarPecasModalProduto() {
         <div class="tabela-pecas-cabecalho">
             <span style="flex:2;">Peça / Componente</span>
             <span style="width:75px; text-align:center;">Qtd/Prod</span>
-            <span style="width:115px; text-align:center;">Tempo (HH:mm:ss)</span>
-            <span style="width:105px; text-align:center;">Filamento (g)</span>
-            <span style="width:130px; text-align:right;">Subtotal da Peça</span>
+            <span style="width:115px; text-align:center;">Tempo do conjunto</span>
+            <span style="width:105px; text-align:center;">Filamento do conjunto (g)</span>
+            <span style="width:130px; text-align:right;">Cada unidade</span>
             <span style="width:34px;"></span>
         </div>
         ${modalProdPecas.map((pec, idx) => {
             const q = Math.max(1, parseInt(pec.quantidade) || 1);
             const temCores = pec.cores && pec.cores.length > 0;
             const p = parseFloat(pec.peso_gramas) || 0;
-            const subtotalPeso = (p * q).toFixed(1);
+            const subtotalPeso = textoConjuntoPeca(q, p);
             const t = parseInt(pec.tempo_producao_segundos) || 0;
-            const subtotalTempo = formatarSegundosHHMMSS(t * q);
+            const subtotalTempo = formatarSegundosHHMMSS(Math.round(t / q)) + (q > 1 ? ' cada' : '');
 
             let coresHtml = '';
             if (temCores) {
@@ -838,7 +847,7 @@ function renderizarPecasModalProduto() {
                             <input type="number" min="0" step="0.01" class="input-cor-gramas" placeholder="0.00"
                                    value="${c.peso_gramas !== '' && c.peso_gramas !== null && c.peso_gramas !== undefined ? c.peso_gramas : ''}"
                                    oninput="atualizarCorPecaModal(${idx}, ${cidx}, 'peso', this.value)"
-                                   title="Gramas desta cor gastas nesta peça"
+                                   title="Gramas desta cor no conjunto (todas as unidades desta peça)"
                                    style="font-size:12px; text-align:center; padding:4px 6px; width:100%;">
                             <span style="font-size:11px; color:var(--texto-secundario);">g</span>
                         </div>
@@ -883,16 +892,16 @@ function renderizarPecasModalProduto() {
                     <input type="text" placeholder="00:00:00"
                            value="${esc(pec.tempo_formatado || '')}"
                            onchange="atualizarPecaModalProduto(${idx}, 'tempo', this.value)"
-                           title="Tempo de impressão (HH:mm:ss) para 1 unidade desta peça"
+                           title="Tempo de impressão (HH:mm:ss) do conjunto: todas as unidades desta peça juntas"
                            style="font-size:12.5px; text-align:center;">
                     <input type="number" min="0" step="0.1" placeholder="0.0"
                            value="${pec.peso_gramas !== '' && pec.peso_gramas !== null && pec.peso_gramas !== undefined ? pec.peso_gramas : ''}"
                            oninput="atualizarPecaModalProduto(${idx}, 'peso', this.value)"
                            class="col-peso-peca-input ${temCores ? 'input-bloqueado-soma' : ''}"
-                           ${temCores ? 'readonly title="Filamento calculado automaticamente pela soma das cores abaixo"' : 'title="Filamento gasto por unidade desta peça (em gramas)"'}
+                           ${temCores ? 'readonly title="Filamento calculado automaticamente pela soma das cores abaixo"' : 'title="Filamento do conjunto: todas as unidades desta peça juntas (em gramas)"'}
                            style="font-size:12.5px; text-align:center;">
                     <div class="peca-subtotal-info" style="font-size:11.5px; color:var(--text-3); text-align:right; white-space:nowrap;">
-                        <strong>${subtotalPeso}g</strong> · ${subtotalTempo}
+                        <strong>${subtotalPeso}</strong> · ${subtotalTempo}
                     </div>
                     <button type="button" class="btn-icone perigo" onclick="removerPecaModalProduto(${idx})"
                             title="Remover peça" ${modalProdPecas.length <= 1 ? 'disabled' : ''}>
@@ -927,10 +936,13 @@ function atualizarPecaModalProduto(pidx, campo, valor) {
     if (!pec) return;
     if (campo === 'nome') {
         pec.nome = valor;
-    } else if (campo === 'quantidade') {
-        pec.quantidade = Math.max(1, parseInt(valor) || 1);
-    } else if (campo === 'peso') {
-        pec.peso_gramas = valor === '' ? '' : Math.max(0, parseFloat(valor) || 0);
+    } else if (campo === 'quantidade' || campo === 'peso') {
+        if (campo === 'quantidade') pec.quantidade = Math.max(1, parseInt(valor) || 1);
+        else pec.peso_gramas = valor === '' ? '' : Math.max(0, parseFloat(valor) || 0);
+        const q = Math.max(1, parseInt(pec.quantidade) || 1);
+        const bloco = $('listaPecasModalProd')?.querySelectorAll('.bloco-peca-modal-prod')[pidx];
+        const sub = bloco?.querySelector('.peca-subtotal-info');
+        if (sub) sub.innerHTML = `<strong>${textoConjuntoPeca(q, parseFloat(pec.peso_gramas) || 0)}</strong> · ${formatarSegundosHHMMSS(Math.round((parseInt(pec.tempo_producao_segundos) || 0) / q))}${q > 1 ? ' cada' : ''}`;
     } else if (campo === 'tempo') {
         const segs = parseTempoParaSegundos(valor);
         pec.tempo_producao_segundos = segs;
@@ -1008,15 +1020,18 @@ async function abrirModal(p = null) {
                         peca_id: pec.id,
                         nome: pec.nome,
                         quantidade: pec.quantidade,
-                        peso_gramas: Number(pec.peso_gramas) || 0,
-                        tempo_producao_segundos: Number(pec.tempo_producao_segundos) || 0,
-                        tempo_formatado: pec.tempo_formatado || formatarSegundosHHMMSS(pec.tempo_producao_segundos),
+                        // A tela trabalha com o CONJUNTO da receita (banco guarda por unidade)
+                        peso_gramas: Number(pec.peso_conjunto_gramas ?? (Number(pec.peso_gramas) || 0) * (Number(pec.quantidade) || 1)) || 0,
+                        tempo_producao_segundos: Number(pec.tempo_conjunto_segundos ?? (Number(pec.tempo_producao_segundos) || 0) * (Number(pec.quantidade) || 1)) || 0,
+                        tempo_formatado: formatarSegundosHHMMSS(Number(pec.tempo_conjunto_segundos ?? (Number(pec.tempo_producao_segundos) || 0) * (Number(pec.quantidade) || 1)) || 0),
                         cores: (pec.cores || [])
                             .filter(c => c.cor && c.cor.trim())
                             .map(c => ({
                                 cor_id: c.cor_id || c.id || 0,
                                 cor: c.cor,
-                                peso_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined && c.peso_gramas !== '') ? Number(c.peso_gramas) : ''
+                                peso_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined && c.peso_gramas !== '')
+                                    ? Number(c.peso_conjunto_gramas ?? Number(c.peso_gramas) * (Number(pec.quantidade) || 1))
+                                    : ''
                             }))
                     }));
                     $('prodTipo').value = 'composto';
@@ -1107,14 +1122,15 @@ async function salvar(ev) {
                     .map(c => ({
                         cor_id: parseInt(c.cor_id) || 0,
                         cor: c.cor.trim(),
-                        peso_gramas: (c.peso_gramas !== '' && c.peso_gramas !== null && c.peso_gramas !== undefined)
+                        // gramas do conjunto; o servidor divide pela quantidade
+                        peso_conjunto_gramas: (c.peso_gramas !== '' && c.peso_gramas !== null && c.peso_gramas !== undefined)
                             ? Math.max(0, parseFloat(c.peso_gramas) || 0)
                             : null
                     }));
 
                 let pesoPeca = parseFloat(p.peso_gramas) || 0;
                 if (coresValidas.length > 0) {
-                    const somaCores = coresValidas.reduce((acc, c) => acc + (c.peso_gramas || 0), 0);
+                    const somaCores = coresValidas.reduce((acc, c) => acc + (c.peso_conjunto_gramas || 0), 0);
                     if (somaCores > 0) pesoPeca = Math.round(somaCores * 100) / 100;
                 }
 
@@ -1122,8 +1138,9 @@ async function salvar(ev) {
                     peca_id: parseInt(p.peca_id) || 0,
                     nome: p.nome.trim(),
                     quantidade: Math.max(1, parseInt(p.quantidade) || 1),
-                    tempo_producao_segundos: parseTempoParaSegundos(p.tempo_formatado || p.tempo_producao_segundos),
-                    peso_gramas: pesoPeca,
+                    // conjunto da receita; o servidor guarda por unidade
+                    tempo_conjunto_segundos: parseTempoParaSegundos(p.tempo_formatado || p.tempo_producao_segundos),
+                    peso_conjunto_gramas: pesoPeca,
                     cores: coresValidas
                 };
             });
@@ -1213,15 +1230,18 @@ async function abrirFicha(id) {
             nome: p.nome,
             quantidade: p.por_unidade,
             estoque: Number(p.estoque_atual || p.estoque) || 0,
-            tempo_producao_segundos: Number(p.tempo_producao_segundos) || 0,
-            tempo_formatado: p.tempo_formatado || formatarSegundosHHMMSS(p.tempo_producao_segundos),
-            peso_gramas: Number(p.peso_gramas) || 0,
+            // A tela trabalha com o CONJUNTO da receita (banco guarda por unidade)
+            tempo_producao_segundos: Number(p.tempo_conjunto_segundos ?? (Number(p.tempo_producao_segundos) || 0) * (Number(p.por_unidade) || 1)) || 0,
+            tempo_formatado: formatarSegundosHHMMSS(Number(p.tempo_conjunto_segundos ?? (Number(p.tempo_producao_segundos) || 0) * (Number(p.por_unidade) || 1)) || 0),
+            peso_gramas: Number(p.peso_conjunto_gramas ?? (Number(p.peso_gramas) || 0) * (Number(p.por_unidade) || 1)) || 0,
             foto: p.foto || '',
             cores: (p.cores && p.cores.length ? p.cores : [{ cor_id: 0, cor: null, peso_gramas: null, tempo_producao_segundos: null, foto: null }])
                 .map(c => ({
                     cor_id: c.cor_id || 0,
                     cor: c.cor || '',
-                    peso_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined) ? Number(c.peso_gramas) : null,
+                    peso_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined)
+                        ? Number(c.peso_conjunto_gramas ?? Number(c.peso_gramas) * (Number(p.por_unidade) || 1))
+                        : null,
                     tempo_producao_segundos: (c.tempo_producao_segundos !== null && c.tempo_producao_segundos !== undefined) ? Number(c.tempo_producao_segundos) : null,
                     tempo_formatado: c.tempo_formatado || (c.tempo_producao_segundos ? formatarSegundosHHMMSS(c.tempo_producao_segundos) : '')
                 })),
@@ -1407,8 +1427,8 @@ function renderizarDiagnosticoBOM(data) {
             </td>
             <td>${coresHtml}</td>
             <td class="num">${p.por_unidade} un</td>
-            <td class="num" style="font-weight:600;">${p.peso_gramas > 0 ? (p.peso_gramas + ' g') : '—'}</td>
-            <td class="num" style="font-weight:600;">${p.tempo_formatado || '—'}</td>
+            <td class="num" style="font-weight:600;">${p.peso_gramas > 0 ? (Number(p.peso_gramas) + ' g') : '—'}${p.por_unidade > 1 && p.peso_gramas > 0 ? `<div style="font-size:10.5px;font-weight:400;color:var(--text-3);">${p.por_unidade} un. = ${p.peso_conjunto_gramas} g</div>` : ''}</td>
+            <td class="num" style="font-weight:600;">${p.tempo_formatado || '—'}${p.por_unidade > 1 && p.tempo_conjunto_formatado ? `<div style="font-size:10.5px;font-weight:400;color:var(--text-3);">${p.por_unidade} un. = ${p.tempo_conjunto_formatado}</div>` : ''}</td>
             <td class="num" style="font-weight: 600;">${App.fmtInt.format(p.estoque_atual)} un</td>
             <td class="num">${App.fmtInt.format(p.total_necessario_meta)} un</td>
             <td>
@@ -1472,8 +1492,9 @@ function atualizarTotaisInstantaneosEditorBOM() {
     bomLinhasEditor.forEach(l => {
         if (!l.nome || !l.nome.trim()) return;
         const qtd = Number(l.quantidade) || 1;
-        const t = (Number(l.tempo_producao_segundos) || 0) * qtd;
-        const p = (Number(l.peso_gramas) || 0) * qtd;
+        // peso e tempo na tela são do CONJUNTO (todas as unidades da receita)
+        const t = Number(l.tempo_producao_segundos) || 0;
+        const p = Number(l.peso_gramas) || 0;
         tempoTotal += t;
         pesoTotal += p;
 
@@ -1485,7 +1506,7 @@ function atualizarTotaisInstantaneosEditorBOM() {
                 const pCor = (c.peso_gramas !== null && c.peso_gramas !== undefined && c.peso_gramas !== '')
                     ? Number(c.peso_gramas)
                     : (p > 0 ? (p / qtdC) : 0);
-                coresConsumo[cNome] = (coresConsumo[cNome] || 0) + (pCor * qtd);
+                coresConsumo[cNome] = (coresConsumo[cNome] || 0) + pCor;
             });
         } else {
             coresConsumo['qualquer cor'] = (coresConsumo['qualquer cor'] || 0) + p;
@@ -1545,7 +1566,7 @@ function renderizarEditorBOM() {
                            placeholder="${linha.peso_gramas ? (linha.peso_gramas + 'g') : 'g desta cor'}"
                            value="${cor.peso_gramas !== null && cor.peso_gramas !== undefined ? cor.peso_gramas : ''}"
                            oninput="atualizarCorBOM(${idx}, ${cidx}, 'peso', this.value)"
-                           title="Filamento em gramas desta cor para esta peça (tempo de impressão é único na peça)."
+                           title="Gramas desta cor em todas as unidades desta peça juntas (tempo de impressão é único na peça)."
                            class="peso-cor-editor" style="width:100%; font-size:12.5px; text-align:center;">
                     <span style="font-size:12px; color:var(--texto-secundario);">g</span>
                 </div>
@@ -1569,18 +1590,19 @@ function renderizarEditorBOM() {
                            oninput="atualizarLinhaBOM(${idx}, 'quantidade', this.value)"
                            class="qtd-peca-editor" title="Quantidade desta peça necessária para 1 produto">
                 </label>
-                <label class="rotulo-inline">Tempo Único (1 un)
+                <label class="rotulo-inline">Tempo do conjunto (${linha.quantidade || 1} un.)
                     <input type="text" placeholder="00:00:00"
                            value="${esc(linha.tempo_formatado || '00:00:00')}"
                            onchange="atualizarLinhaBOM(${idx}, 'tempo', this.value)"
-                           class="tempo-peca-editor" title="Tempo total de impressão desta peça (o tempo é um só para todas as cores)">
+                           class="tempo-peca-editor" title="Tempo de impressão de todas as unidades desta peça juntas (um só para todas as cores)">
                 </label>
-                <label class="rotulo-inline">Filamento Total (g)
+                <label class="rotulo-inline">Peso do conjunto (${linha.quantidade || 1} un.)
                     <input type="number" min="0" step="0.01" placeholder="0.00 g"
                            value="${linha.peso_gramas > 0 ? linha.peso_gramas : ''}"
                            oninput="atualizarLinhaBOM(${idx}, 'peso', this.value)"
-                           class="peso-peca-editor" title="Consumo total em gramas desta peça">
+                           class="peso-peca-editor" title="Gramas de todas as unidades desta peça juntas">
                 </label>
+                <span class="info-conjunto-peca" style="font-size:11.5px; color:var(--text-3); white-space:nowrap;">${textoConjuntoPeca(Math.max(1, parseInt(linha.quantidade) || 1), linha.peso_gramas)}</span>
                 <label class="rotulo-inline">Estoque
                     <input type="number" min="0" value="${linha.estoque || 0}"
                            ${linha.peca_id ? 'readonly tabindex="-1" class="saldo-cor-editor-travado"' : ''}
@@ -1662,7 +1684,22 @@ function atualizarLinhaBOM(idx, campo, valor) {
     } else {
         bomLinhasEditor[idx][campo] = valor;
     }
+    atualizarInfoConjuntoBOM(idx);
     atualizarTotaisInstantaneosEditorBOM();
+}
+
+// Texto "4 un. = 12 g · 3 g cada" e rótulos com a quantidade, sem redesenhar a peça
+function atualizarInfoConjuntoBOM(idx) {
+    const linha = bomLinhasEditor[idx];
+    const bloco = $('listaEditorBOM')?.querySelectorAll('.bloco-peca-editor')[idx];
+    if (!linha || !bloco) return;
+    const q = Math.max(1, parseInt(linha.quantidade) || 1);
+    const info = bloco.querySelector('.info-conjunto-peca');
+    if (info) info.textContent = textoConjuntoPeca(q, linha.peso_gramas);
+    bloco.querySelectorAll('.rotulo-inline').forEach(r => {
+        const t = r.firstChild;
+        if (t && t.nodeType === 3) t.textContent = t.textContent.replace(/\(\d+ un\.\)/, `(${q} un.)`);
+    });
 }
 
 function adicionarCorBOM(idx) {
@@ -1716,6 +1753,7 @@ function atualizarCorBOM(idx, cidx, campo, valor) {
             const pesoInput = bloco?.querySelector('.peso-peca-editor');
             if (pesoInput) pesoInput.value = linha.peso_gramas;
         }
+        atualizarInfoConjuntoBOM(idx);
     } else {
         cor[campo] = valor;
     }
@@ -1738,13 +1776,14 @@ async function salvarBOM() {
                 nome: l.nome.trim(),
                 quantidade: Math.max(1, parseInt(l.quantidade) || 1),
                 estoque: Math.max(0, parseInt(l.estoque) || 0),
-                peso_gramas: pesoFinal,
-                tempo_producao_segundos: parseInt(l.tempo_producao_segundos) || 0,
+                // conjunto da receita; o servidor guarda por unidade
+                peso_conjunto_gramas: pesoFinal,
+                tempo_conjunto_segundos: parseInt(l.tempo_producao_segundos) || 0,
                 foto: (l.foto || '').trim(),
                 cores: (l.cores || []).map(c => ({
                     cor_id: parseInt(c.cor_id) || 0,
                     cor: (c.cor || '').trim(),
-                    peso_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined && c.peso_gramas !== '')
+                    peso_conjunto_gramas: (c.peso_gramas !== null && c.peso_gramas !== undefined && c.peso_gramas !== '')
                         ? Math.max(0, parseFloat(c.peso_gramas) || 0)
                         : null,
                     tempo_producao_segundos: null
