@@ -361,7 +361,7 @@ async function abrirCustosProduto(id) {
 
         const cFil = detalhe.calculo_custo_filamento;
         if (cFil && cFil.cores && cFil.cores.length > 0) {
-            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `PEPS ativo (${cFil.cores.length} cor/cores)`;
+            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `Custo médio (${cFil.cores.length} cor/cores)`;
             if ($('custosTabelaCorPeps')) {
                 $('custosTabelaCorPeps').innerHTML = cFil.cores.map(c => `
                     <tr>

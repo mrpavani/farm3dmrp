@@ -144,6 +144,9 @@ if ($method === 'POST') {
             'ok' => true,
             'status_pedido' => $novoStatus,
             'montadas_agora' => $montadasAgora,
+            'filamento_baixas' => baixasDaRequisicao()['baixas'],
+            'filamento_aviso' => baixasDaRequisicao()['aviso'],
+            'mensagem_filamento' => trim(mensagemBaixas(baixasDaRequisicao())),
         ], 201);
     } catch (Exception $e) {
         $pdo->rollBack();

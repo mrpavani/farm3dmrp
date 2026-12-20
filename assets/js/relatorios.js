@@ -273,7 +273,7 @@ function renderFilamento(d) {
             $('painelInventarioFilamento').innerHTML = '<p class="vazio">Nenhum filamento cadastrado no estoque ainda. <a href="filamentos.php">Cadastre aqui</a>.</p>';
         } else {
             $('painelInventarioFilamento').innerHTML = tabela(
-                [['Cor'], ['Tipo / Marca'], ['Saldo em Estoque', 1], ['Rolos (1kg)', 1], ['Custo Médio Ponderado', 1], ['Custo Lote PEPS Ativo', 1], ['Valor Total Estoque', 1], ['Situação']],
+                [['Cor'], ['Tipo / Marca'], ['Saldo em Estoque', 1], ['Rolos (1kg)', 1], ['Custo Médio Ponderado', 1], ['Última Compra', 1], ['Valor Total Estoque', 1], ['Situação']],
                 itensEst.map(f => {
                     const hex = f.cor_hex || '#6366f1';
                     return [
@@ -282,7 +282,7 @@ function renderFilamento(d) {
                         [`<strong>${fmtInt.format(f.estoque_gramas)} g</strong>`, 1],
                         [`${Number(f.estoque_rolos).toFixed(2)} un`, 1],
                         [`${fmtMoeda.format(f.custo_medio_kg)} / kg`, 1],
-                        [`<b style="color:var(--primary);">${fmtMoeda.format(f.custo_peps_kg)} / kg</b>`, 1],
+                        [f.lote_ativo ? `<b style="color:var(--primary);">${fmtMoeda.format((Number(f.lote_ativo.preco_por_grama) || 0) * 1000)} / kg</b>` : "—", 1],
                         [`${fmtMoeda.format(f.valor_total_estoque)}`, 1],
                         [`<span class="tag-status ${f.status === 'ok' ? 'pronto' : (f.status === 'baixo' ? 'parcial' : 'atrasado')}">${f.status === 'ok' ? 'Em estoque' : (f.status === 'baixo' ? 'Estoque baixo' : 'Zerado')}</span>`],
                     ];
@@ -379,7 +379,7 @@ function renderResultadoEvento(res) {
     const kpis = [
         ['Tempo de Impressão Total', res.tempo_total_formatado || '00:00:00', 'Horas estimadas de máquina', ''],
         ['Filamento Total Necessário', `${(res.peso_total_kg || 0).toLocaleString('pt-BR', {minimumFractionDigits:2})} kg`, `${fmtInt.format(res.peso_total_gramas)} gramas`, ''],
-        ['Custo Financeiro Estimado', fmtMoeda.format(res.custo_total_estimado || 0), 'Custo de material consumido (PEPS)', 'kpi-montavel'],
+        ['Custo Financeiro Estimado', fmtMoeda.format(res.custo_total_estimado || 0), 'Custo de material pelo custo médio', 'kpi-montavel'],
         ['Rolos a Comprar', `${res.rolos_para_comprar_total || 0} rolos`, res.tem_alerta_geral ? '🚨 Falta material no estoque!' : '✅ Estoque atende 100%', res.tem_alerta_geral ? 'kpi-alerta' : ''],
     ];
     $('kpisEvento').innerHTML = kpis.map(([rot, val, sub, cls]) =>

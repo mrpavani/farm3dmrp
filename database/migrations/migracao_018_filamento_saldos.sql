@@ -64,6 +64,11 @@ PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @s = (SELECT IF((SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'produto_pecas_cores' AND COLUMN_NAME = 'material') > 0, 'SELECT 1', 'ALTER TABLE `produto_pecas_cores` ADD COLUMN `material` VARCHAR(50) NULL DEFAULT NULL'));
 PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+-- Movimento de uma cor ainda sem carretel cadastrado fica no livro sem filamento_id
+-- (nunca se cria filamento fantasma para isso).
+SET @s = (SELECT IF((SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'filamento_movimentacoes' AND COLUMN_NAME = 'filamento_id') = 'YES', 'SELECT 1', 'ALTER TABLE `filamento_movimentacoes` MODIFY `filamento_id` INT(11) NULL DEFAULT NULL'));
+PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 -- 4. Carga inicial (só se ainda não foi feita)
 SET @fazer_carga = (SELECT COUNT(*) = 0 FROM `filamento_saldos`);
 

@@ -21,7 +21,7 @@ function buscarPecaCompleta(PDO $pdo, int $pecaId): ?array {
     if (!$p) return null;
 
     $stmtCores = $pdo->prepare("
-        SELECT id AS cor_id, peca_id, cor, estoque, foto, peso_gramas, tempo_producao_segundos
+        SELECT id AS cor_id, peca_id, cor, material, estoque, foto, peso_gramas, tempo_producao_segundos
         FROM produto_pecas_cores
         WHERE peca_id = :peca_id ORDER BY id ASC
     ");
@@ -91,51 +91,32 @@ if ($method === 'POST') {
                 'observacoes'  => "Impressão de {$qtd} un. da peça {$peca['peca_nome']}",
             ]);
 
-            // Baixa automática de filamento: se a peça é multicor, baixa de CADA cor!
+            // Baixa de filamento pela cor + material exatos (nunca cria carretel; negativo avisa).
+            // Peça com peso por cor: cada cor pelo seu peso. Sem peso por cor: o peso da peça na primeira cor.
             $coresComPeso = array_filter($peca['cores'] ?? [], fn($c) => $c['peso_gramas'] !== null && (float)$c['peso_gramas'] > 0);
-            $totalBaixado = 0.0;
-            $detalhesCoresBaixa = [];
-
-            if ($coresComPeso && count($coresComPeso) > 0) {
+            $consumo = [];
+            if ($coresComPeso) {
                 foreach ($coresComPeso as $c) {
-                    $pesoCor = (float) $c['peso_gramas'];
-                    $gastoCor = round($pesoCor * $qtd, 2);
-                    if ($gastoCor > 0) {
-                        darBaixaFilamentoConsumo($pdo, (string)$c['cor'], $gastoCor, [
-                            'peca_id' => $pecaId,
-                            'produto_id' => (int) $peca['produto_id'],
-                            'usuario_id' => $usuario['id'],
-                            'observacoes' => "Impressão de {$qtd} un. da peça {$peca['peca_nome']} (Cor: " . rotuloCor($c['cor']) . ")",
-                        ]);
-                        $totalBaixado += $gastoCor;
-                        $detalhesCoresBaixa[] = sprintf('%.1fg (%s)', $gastoCor, rotuloCor($c['cor']));
-                    }
+                    $consumo[] = ['cor' => (string) $c['cor'], 'material' => $c['material'] ?? null, 'gramas' => round((float) $c['peso_gramas'] * $qtd, 2)];
                 }
             } elseif ($peca['peca_peso'] !== null && (float)$peca['peca_peso'] > 0) {
-                // Peça sem especificação por cor mas com peso total na peça
                 $porUn = max(1, (int)$peca['peca_qtd']);
                 $pesoUn = (float)$peca['peca_peso'] / $porUn;
-                $gastoTotal = round($pesoUn * $qtd, 2);
-                if ($gastoTotal > 0) {
-                    $corPadrao = (!empty($peca['cores']) && !empty($peca['cores'][0]['cor'])) ? (string)$peca['cores'][0]['cor'] : 'Padrão / Única';
-                    darBaixaFilamentoConsumo($pdo, $corPadrao, $gastoTotal, [
-                        'peca_id' => $pecaId,
-                        'produto_id' => (int) $peca['produto_id'],
-                        'usuario_id' => $usuario['id'],
-                        'observacoes' => "Impressão de {$qtd} un. da peça {$peca['peca_nome']} ($corPadrao)",
-                    ]);
-                    $totalBaixado += $gastoTotal;
-                    $detalhesCoresBaixa[] = sprintf('%.1fg (%s)', $gastoTotal, $corPadrao);
-                }
+                $primeira = $peca['cores'][0] ?? null;
+                $consumo[] = ['cor' => (string) ($primeira['cor'] ?? ''), 'material' => $primeira['material'] ?? null, 'gramas' => round($pesoUn * $qtd, 2)];
             }
+            $baixa = $consumo ? baixarFilamento($pdo, $consumo, [
+                'peca_id' => $pecaId,
+                'produto_id' => (int) $peca['produto_id'],
+                'usuario_id' => $usuario['id'],
+                'observacoes' => "Impressão de {$qtd} un. da peça {$peca['peca_nome']}",
+            ]) : ['baixas' => [], 'custo_total' => 0.0, 'aviso' => null];
+            $totalBaixado = array_sum(array_column($baixa['baixas'], 'gramas'));
 
             $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
             $pdo->commit();
 
-            $msg = sprintf('+%d de "%s". Saldo: %d.', $qtd, $peca['peca_nome'], $novoSaldo);
-            if ($detalhesCoresBaixa) {
-                $msg .= ' Filamento baixado: ' . implode(', ', $detalhesCoresBaixa) . '.';
-            }
+            $msg = sprintf('+%d de "%s". Saldo: %d.', $qtd, $peca['peca_nome'], $novoSaldo) . mensagemBaixas($baixa);
 
             jsonResponse([
                 'ok' => true,
@@ -146,6 +127,8 @@ if ($method === 'POST') {
                 'montavel' => $capacidade['capacidade'],
                 'gargalos' => $capacidade['gargalos'],
                 'filamento_baixado_gramas' => round($totalBaixado, 2),
+                'filamento_baixas' => $baixa['baixas'],
+                'filamento_aviso' => $baixa['aviso'],
             ]);
         } catch (Exception $e) {
             $pdo->rollBack();
@@ -371,10 +354,12 @@ if ($method === 'POST') {
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => sprintf('%d un. de "%s" produzida(s) e guardada(s) no estoque. Para mandar a um pedido, use Alocar estoque no pedido.', $qtd, $prod['nome']),
+                'mensagem' => sprintf('%d un. de "%s" produzida(s) e guardada(s) no estoque. Para mandar a um pedido, use Alocar estoque no pedido.', $qtd, $prod['nome']) . mensagemBaixas(baixasDaRequisicao()),
                 'produto_id' => $produtoId,
                 'novo_estoque' => $novoEstoque,
                 'pedidos_afetados' => array_unique($pedidosAfetados),
+                'filamento_baixas' => baixasDaRequisicao()['baixas'],
+                'filamento_aviso' => baixasDaRequisicao()['aviso'],
             ]);
         } catch (Exception $e) {
             $pdo->rollBack();

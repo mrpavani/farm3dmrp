@@ -249,7 +249,7 @@ require __DIR__ . '/includes/header.php';
                 </div>
                 <div>
                     <h2 id="custosTituloModal">Custos &amp; Formação de Preço de Venda</h2>
-                    <p class="modal-sub" id="custosSubModal">Simule despesas, filamento via PEPS, embalagem e defina a margem de lucro.</p>
+                    <p class="modal-sub" id="custosSubModal">Simule despesas, filamento pelo custo médio, embalagem e defina a margem de lucro.</p>
                 </div>
             </div>
             <button type="button" class="btn-icone" data-fechar-modal aria-label="Fechar">
@@ -264,7 +264,7 @@ require __DIR__ . '/includes/header.php';
                         <span style="background:var(--primary);color:#fff;">$</span>
                         <h3 id="custosProdNomeDestaque">Precificação do Produto</h3>
                     </div>
-                    <span class="prod-tag-peps" id="custosTagOrigem">Calculadora dinâmica PEPS</span>
+                    <span class="prod-tag-peps" id="custosTagOrigem">Calculadora pelo custo médio</span>
                 </div>
 
                 <div class="prod-prec-layout">
@@ -368,7 +368,7 @@ require __DIR__ . '/includes/header.php';
                 <div id="custosBoxDetalhamentoPeps" style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;display:none;">
                     <details>
                         <summary style="font-size:12px;font-weight:700;color:var(--primary);cursor:pointer;user-select:none;">
-                            🔍 Ver Memória de Cálculo por Cor / Lote PEPS
+                            🔍 Ver Memória de Cálculo por Cor
                         </summary>
                         <div class="tabela-rolagem" style="margin-top:8px;max-height:160px;overflow-y:auto;">
                             <table style="font-size:11.5px;">

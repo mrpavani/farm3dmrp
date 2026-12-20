@@ -79,15 +79,15 @@ try {
 
     foreach ($filIds as $fId) {
         $info = obterResumoFilamento($pdo, (int) $fId, $resumoCores);
-        if ($info) {
-            $totalGramasFil += (float) $info['estoque_gramas'];
-            $totalValorFil += (float) $info['valor_total_estoque'];
-            $totalRolosFil += (float) $info['estoque_rolos'];
-            $filamentosLista[] = $info;
-        }
+        if ($info) $filamentosLista[] = $info;
     }
 
-    $custoMedioGeralKg = $totalGramasFil > 0 ? (($totalValorFil / $totalGramasFil) * 1000) : 0.0;
+    // Totais pelos saldos de cor + material (somar carretel por carretel contaria o grupo várias vezes)
+    $totFil = totaisFilamento($pdo);
+    $totalGramasFil = $totFil['total_gramas'];
+    $totalValorFil = $totFil['valor_total_estoque'];
+    $totalRolosFil = $totFil['total_rolos'];
+    $custoMedioGeralKg = $totFil['custo_medio_geral_kg'];
 
     // ==========================================
     // 3. PEDIDOS & FLUXO DE OPERAÇÃO

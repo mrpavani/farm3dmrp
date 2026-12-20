@@ -316,3 +316,18 @@ function esquemaDoBanco(PDO $pdo): array {
           AND TABLE_NAME IN (SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE')
         ORDER BY TABLE_NAME, COLUMN_NAME")->fetchAll(PDO::FETCH_COLUMN);
 }
+
+// Para testes que chamam as funções do farm3d direto (sem servidor): aponta o
+// config.local para o banco de teste antes do require de includes/*.php.
+function usarCodigoDoFarm(): void {
+    if (defined('FARM_CONFIG_LOCAL')) return;
+    $cfg = configTeste();
+    $arq = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'farm3d-teste-cfg-' . getmypid() . '.php';
+    file_put_contents($arq, '<?php'
+        . ' define("DB_HOST", ' . var_export($cfg['host'], true) . ');'
+        . ' define("DB_NAME", ' . var_export($cfg['nome'], true) . ');'
+        . ' define("DB_USER", ' . var_export($cfg['usuario'], true) . ');'
+        . ' define("DB_PASS", ' . var_export($cfg['senha'], true) . ');');
+    register_shutdown_function(fn() => @unlink($arq));
+    define('FARM_CONFIG_LOCAL', $arq);
+}

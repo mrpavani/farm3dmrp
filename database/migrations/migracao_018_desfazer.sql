@@ -18,6 +18,11 @@ PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 2. Movimentos de saldo inicial
 DELETE FROM `filamento_movimentacoes` WHERE `observacoes` = 'Saldo inicial (migração 018)';
 
+-- Movimentos sem carretel (só existem depois da 018) e filamento_id volta a ser obrigatório
+DELETE FROM `filamento_movimentacoes` WHERE `filamento_id` IS NULL;
+SET @s = (SELECT IF((SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'filamento_movimentacoes' AND COLUMN_NAME = 'filamento_id') = 'NO', 'SELECT 1', 'ALTER TABLE `filamento_movimentacoes` MODIFY `filamento_id` INT(11) NOT NULL'));
+PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 -- 3. Colunas e índice novos
 SET @s = (SELECT IF((SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'filamento_movimentacoes' AND INDEX_NAME = 'idx_mov_saldo') > 0, 'DROP INDEX `idx_mov_saldo` ON `filamento_movimentacoes`', 'SELECT 1'));
 PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;

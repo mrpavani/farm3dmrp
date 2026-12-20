@@ -3,7 +3,7 @@ require_once __DIR__ . '/includes/auth.php';
 $usuario = exigirLoginPagina();
 $paginaAtual = 'filamentos.php';
 $tituloPagina = 'Estoque de Filamentos';
-$subtituloPagina = 'Controle de carretéis, lotes PEPS (FIFO), custo médio e baixa automática de estoque.';
+$subtituloPagina = 'Saldo por cor + material (todas as marcas juntas), custo médio e baixa automática na produção.';
 require __DIR__ . '/includes/header.php';
 ?>
 
@@ -97,8 +97,8 @@ require __DIR__ . '/includes/header.php';
                         <th>Tipo / Marca</th>
                         <th class="num">Saldo (Gramas)</th>
                         <th class="num">Rolos (1kg)</th>
-                        <th class="num" title="Média ponderada do valor de compra dos lotes ativos em estoque">Custo Médio</th>
-                        <th class="num" title="Custo do lote mais antigo ativo usado na precificação de produtos (PEPS/FIFO)">Custo PEPS Ativo</th>
+                        <th class="num" title="Custo médio ponderado da cor + material (é o custo usado nos produtos)">Custo Médio</th>
+                        <th class="num" title="Preço pago na última compra deste carretel, para comparar com o custo médio">Última Compra</th>
                         <th class="num">Valor Total</th>
                         <th>Situação</th>
                         <th class="num">Ações</th>
@@ -211,7 +211,7 @@ require __DIR__ . '/includes/header.php';
             <div class="modal-cabecalho">
                 <div>
                     <h2 id="loteTituloModal">Entrada de Rolos / Lote</h2>
-                    <p class="modal-sub">Adiciona novos carretéis ao estoque. O sistema aplica custo PEPS e média ponderada.</p>
+                    <p class="modal-sub">Soma os rolos ao saldo da cor + material e recalcula o custo médio.</p>
                 </div>
                 <button type="button" class="btn-icone" data-fechar-modal aria-label="Fechar">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -313,13 +313,13 @@ require __DIR__ . '/includes/header.php';
     </div>
 </div>
 
-<!-- Modal: Detalhes, Lotes PEPS & Histórico -->
+<!-- Modal: Detalhes, compras e histórico -->
 <div id="modalDetalhesFilamento" class="modal" hidden>
     <div class="card modal-caixa modal-largo" role="dialog" aria-modal="true" aria-labelledby="detTituloModal">
         <div class="modal-cabecalho">
             <div>
                 <h2 id="detTituloModal">Lotes & Histórico de Filamento</h2>
-                <p class="modal-sub" id="detSubModal">Detalhamento dos lotes PEPS (FIFO) e movimentações.</p>
+                <p class="modal-sub" id="detSubModal">Compras deste carretel e movimentações da cor + material.</p>
             </div>
             <button type="button" class="btn-icone" data-fechar-modal aria-label="Fechar">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -340,7 +340,7 @@ require __DIR__ . '/includes/header.php';
                     <span class="kpi-sub">Média dos lotes</span>
                 </div>
                 <div class="card-kpi-bom">
-                    <span class="kpi-rotulo">Custo PEPS Ativo</span>
+                    <span class="kpi-rotulo">Última Compra</span>
                     <div class="kpi-valor" id="detCustoPeps" style="color: var(--primary);">R$ 0,00 / kg</div>
                     <span class="kpi-sub">Lote sendo consumido agora</span>
                 </div>
@@ -351,7 +351,7 @@ require __DIR__ . '/includes/header.php';
                 </div>
             </div>
 
-            <h3 style="font-size: 14px; margin: 14px 0 6px 0;">📦 Lotes de Compra (Ordem Cronológica PEPS)</h3>
+            <h3 style="font-size: 14px; margin: 14px 0 6px 0;">📦 Compras deste carretel (histórico)</h3>
             <div class="tabela-rolagem" style="max-height: 180px; overflow-y: auto; margin-bottom: 16px;">
                 <table>
                     <thead>
@@ -362,7 +362,7 @@ require __DIR__ . '/includes/header.php';
                             <th class="num">Preço / Rolo</th>
                             <th class="num">Preço / g</th>
                             <th class="num">Total Comprado</th>
-                            <th class="num">Saldo Restante</th>
+                            <th class="num">Valor Pago</th>
                             <th>Situação</th>
                             <th>Observações</th>
                         </tr>
@@ -371,7 +371,7 @@ require __DIR__ . '/includes/header.php';
                 </table>
             </div>
 
-            <h3 style="font-size: 14px; margin: 14px 0 6px 0;">📜 Extrato Recente de Movimentações</h3>
+            <h3 style="font-size: 14px; margin: 14px 0 6px 0;">📜 Movimentações recentes da cor + material <button type="button" class="botao secundario pequeno" id="btnHistoricoCompleto" style="margin-left:8px;">Ver histórico completo</button></h3>
             <div class="tabela-rolagem" style="max-height: 200px; overflow-y: auto;">
                 <table>
                     <thead>

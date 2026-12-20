@@ -264,14 +264,15 @@ $filIds = $stmtFil->fetchAll(PDO::FETCH_COLUMN);
 $estoqueFilamentos = [];
 $totalGramasEstoque = 0.0;
 $totalValorEstoque = 0.0;
+$resumoCoresRel = obterResumoEstoqueCores($pdo);
 foreach ($filIds as $fId) {
-    $r = obterResumoFilamento($pdo, (int)$fId);
-    if ($r) {
-        $estoqueFilamentos[] = $r;
-        $totalGramasEstoque += (float) $r['estoque_gramas'];
-        $totalValorEstoque += (float) $r['valor_total_estoque'];
-    }
+    $r = obterResumoFilamento($pdo, (int)$fId, $resumoCoresRel);
+    if ($r) $estoqueFilamentos[] = $r;
 }
+// Totais pelos saldos de cor + material (cada grupo conta uma vez)
+$totRel = totaisFilamento($pdo);
+$totalGramasEstoque = $totRel['total_gramas'];
+$totalValorEstoque = $totRel['valor_total_estoque'];
 
 jsonResponse([
     'periodo' => ['de' => $de, 'ate' => $ate, 'base' => $base],

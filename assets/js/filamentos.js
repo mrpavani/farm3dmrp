@@ -1,4 +1,4 @@
-// Módulo de Filamentos: Controle de Estoque, Lotes PEPS e Custo Médio
+// Módulo de Filamentos: saldo por cor + material (todas as marcas), custo médio e histórico
 let filamentos = [];
 let coresFilamentos = [];
 let filamentoEditandoId = null;
@@ -108,14 +108,14 @@ function badgeStatus(f) {
     const saldoCor = Number(f.saldo_cor_total || estG);
     const minCor = Number(f.estoque_minimo_cor || f.estoque_minimo_gramas || 500);
 
+    if (estG < 0) {
+        return `<span class="tag-status atrasado" style="background:rgba(220,38,38,0.12); color:#dc2626; border:1px solid rgba(220,38,38,0.35);" title="O consumo registrado passou do saldo. Pese os rolos e faça o ajuste na balança.">Saldo negativo: confira o inventário</span>`;
+    }
     if (status === 'zerado') {
         return `<span class="tag-status atrasado" title="Sem estoque da cor ${esc(f.cor)} em nenhum tipo">Zerado (Cor)</span>`;
     }
     if (status === 'baixo') {
         return `<span class="tag-status parcial" title="Estoque total da cor ${esc(f.cor)} está baixo: ${App.fmtInt.format(saldoCor)}g (mínimo: ${App.fmtInt.format(minCor)}g)">Estoque Baixo (${App.fmtInt.format(saldoCor)}g)</span>`;
-    }
-    if (estG <= 0) {
-        return `<span class="tag-status pronto" style="background:rgba(16,185,129,0.12); color:#059669; border:1px solid rgba(16,185,129,0.25);" title="Este carretel específico está zerado, mas a cor ${esc(f.cor)} possui saldo total de ${App.fmtInt.format(saldoCor)}g em outros carretéis">Em Estoque (${App.fmtInt.format(saldoCor)}g na cor)</span>`;
     }
     return `<span class="tag-status pronto" title="Cor com estoque suficiente (Total da cor: ${App.fmtInt.format(saldoCor)}g)">Em Estoque</span>`;
 }
@@ -136,7 +136,7 @@ function renderizar() {
     });
 
     if ($('rodapeFilamentos')) {
-        $('rodapeFilamentos').textContent = `${lista.length} de ${filamentos.length} filamentos cadastrados · controle de consumo PEPS por lote`;
+        $('rodapeFilamentos').textContent = `${lista.length} de ${filamentos.length} filamentos cadastrados · saldo por cor + material, custo médio`;
     }
 
     const tbody = $('tabelaFilamentos');
@@ -154,7 +154,7 @@ function renderizar() {
         const gramas = Number(f.estoque_gramas) || 0;
         const rolos = Number(f.estoque_rolos) || 0;
         const cMedioKg = Number(f.custo_medio_kg) || 0;
-        const cPepsKg = Number(f.custo_peps_kg) || 0;
+        const cUltimaKg = f.lote_ativo ? (Number(f.lote_ativo.preco_por_grama) || 0) * 1000 : 0;
         const valTotal = Number(f.valor_total_estoque) || 0;
 
         return `
@@ -170,8 +170,9 @@ function renderizar() {
                 <span class="badge-tipo componente" style="font-size:11px;">${esc(f.tipo)}</span>
                 <span class="sub-linha">${esc(f.marca)}</span>
             </td>
-            <td class="num" style="font-weight: 700; font-size: 14px;">
+            <td class="num" style="font-weight: 700; font-size: 14px;${gramas < 0 ? ' color: var(--perigo);' : ''}" title="Saldo de ${esc(f.saldo_grupo || f.cor)} somando todas as marcas">
                 ${gramas.toLocaleString('pt-BR')} g
+                <span class="sub-linha" style="font-size:11px; font-weight:400; color:${gramas < 0 ? 'var(--perigo)' : 'var(--text-3)'};">${gramas < 0 ? 'confira o inventário' : `saldo de ${esc(f.saldo_grupo || f.cor)} (todas as marcas)`}</span>
             </td>
             <td class="num" style="color: var(--text-2);">
                 ${rolos.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} un
@@ -180,9 +181,9 @@ function renderizar() {
                 ${App.moeda(cMedioKg)}
                 <span class="sub-linha" style="font-size:11px;">${App.moeda(cMedioKg / 1000)}/g</span>
             </td>
-            <td class="num" style="color: var(--primary); font-weight: 700;" title="Custo do lote ativo mais antigo">
-                ${App.moeda(cPepsKg)}
-                <span class="sub-linha" style="font-size:11px; color:var(--text-3);">${f.lote_ativo ? `Lote #${f.lote_ativo.id}` : 'Estimado'}</span>
+            <td class="num" style="color: var(--primary); font-weight: 700;" title="Preço pago na última compra deste carretel">
+                ${f.lote_ativo ? App.moeda(cUltimaKg) : '—'}
+                <span class="sub-linha" style="font-size:11px; color:var(--text-3);">${f.lote_ativo ? `Lote #${f.lote_ativo.id}` : (f.custo_estimado ? 'Custo estimado' : 'Sem compra')}</span>
             </td>
             <td class="num" style="font-weight: 600;">
                 ${App.moeda(valTotal)}
@@ -198,7 +199,7 @@ function renderizar() {
                     <button type="button" class="btn-icone" onclick="abrirAjusteBalanca(${f.id})" title="Ajuste / Conferência na Balança">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>
                     </button>
-                    <button type="button" class="btn-icone" onclick="abrirDetalhesLotes(${f.id})" title="Ver Lotes PEPS e Extrato">
+                    <button type="button" class="btn-icone" onclick="abrirDetalhesLotes(${f.id})" title="Ver compras e histórico">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12h20"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6"/><path d="M4 12V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6"/><circle cx="12" cy="12" r="2"/></svg>
                     </button>
                     <button type="button" class="btn-icone" onclick="editarFilamento(${f.id})" title="Editar Cadastro">
@@ -433,7 +434,7 @@ async function salvarAjuste(ev) {
 }
 
 // -------------------------------------------------------------------------
-// Modal Detalhes: Lotes PEPS & Histórico de Movimentações
+// Modal Detalhes: compras do carretel e histórico da cor + material
 // -------------------------------------------------------------------------
 async function abrirDetalhesLotes(filId) {
     try {
@@ -441,12 +442,13 @@ async function abrirDetalhesLotes(filId) {
         filamentoSelecionado = info;
 
         $('detTituloModal').textContent = `${info.cor} (${info.tipo} · ${info.marca})`;
-        $('detSubModal').textContent = `Lotes ordenados por data de compra (regra PEPS / FIFO)`;
+        $('detSubModal').textContent = `Saldo de ${info.saldo_grupo || info.cor} somando todas as marcas. O custo usado é o médio.`;
 
-        $('detSaldoGramas').textContent = `${Number(info.estoque_gramas || 0).toLocaleString('pt-BR')} g`;
+        $('detSaldoGramas').textContent = `${Number(info.estoque_gramas || 0).toLocaleString('pt-BR')} g${Number(info.estoque_gramas) < 0 ? ' (confira o inventário)' : ''}`;
+        $('detSaldoGramas').style.color = Number(info.estoque_gramas) < 0 ? 'var(--perigo)' : '';
         $('detSaldoRolos').textContent = `${Number(info.estoque_rolos || 0).toFixed(2)} rolos`;
         $('detCustoMedio').textContent = `${App.moeda(info.custo_medio_kg || 0)} / kg`;
-        $('detCustoPeps').textContent = `${App.moeda(info.custo_peps_kg || 0)} / kg`;
+        $('detCustoPeps').textContent = info.lote_ativo ? `${App.moeda((Number(info.lote_ativo.preco_por_grama) || 0) * 1000)} / kg` : '—';
         $('detValorTotal').textContent = App.moeda(info.valor_total_estoque || 0);
 
         // Lotes
@@ -456,35 +458,56 @@ async function abrirDetalhesLotes(filId) {
             tbodyLotes.innerHTML = '<tr><td colspan="9" class="vazio">Nenhum lote registrado. Registre a primeira entrada de rolos.</td></tr>';
         } else {
             tbodyLotes.innerHTML = lotes.map(lt => {
-                const saldo = Number(lt.gramas_saldo) || 0;
-                const esgotado = saldo <= 0;
-                const ehAtivoPeps = info.lote_ativo && info.lote_ativo.id === lt.id;
+                const ehUltima = info.lote_ativo && info.lote_ativo.id === lt.id;
 
                 return `
-                <tr style="${esgotado ? 'opacity: 0.55;' : ''}">
+                <tr>
                     <td>
                         <b>#${lt.id}</b>
-                        ${ehAtivoPeps ? '<span class="tag-status pronto" style="font-size:10px; margin-left:4px;">PEPS Atual</span>' : ''}
+                        ${ehUltima ? '<span class="tag-status pronto" style="font-size:10px; margin-left:4px;">Última compra</span>' : ''}
                     </td>
                     <td>${App.data(lt.data_compra)}</td>
                     <td class="num">${lt.quantidade_rolos} un</td>
                     <td class="num">${App.moeda(lt.preco_rolo)}</td>
                     <td class="num">R$ ${Number(lt.preco_por_grama || 0).toFixed(4)}/g</td>
                     <td class="num">${Number(lt.peso_total_gramas || 0).toLocaleString('pt-BR')} g</td>
-                    <td class="num" style="font-weight: 700; color: ${esgotado ? 'var(--text-3)' : 'var(--sucesso)'};">
-                        ${saldo.toLocaleString('pt-BR')} g
-                    </td>
-                    <td>
-                        ${esgotado ? '<span class="tag-status atrasado" style="font-size:10.5px;">Esgotado</span>' : '<span class="tag-status pronto" style="font-size:10.5px;">Ativo</span>'}
-                    </td>
+                    <td class="num" style="font-weight: 700;">${App.moeda(lt.preco_total)}</td>
+                    <td><span class="tag-status pronto" style="font-size:10.5px;">Comprado</span></td>
                     <td style="font-size: 12px; color: var(--text-2);">${esc(lt.observacoes || '—')}</td>
                 </tr>`;
             }).join('');
         }
 
-        // Movimentações
+        renderizarMovimentos(info.movimentacoes_recentes || []);
+        const btnHist = $('btnHistoricoCompleto');
+        if (btnHist) {
+            btnHist.disabled = false;
+            btnHist.textContent = 'Ver histórico completo';
+            btnHist.onclick = () => carregarHistoricoCompleto(info.id);
+        }
+
+        App.modal.abrir('modalDetalhesFilamento');
+    } catch (e) {
+        App.toast(e.message, 'erro');
+    }
+}
+
+// "Ver histórico completo": todos os movimentos da cor + material (até 500)
+async function carregarHistoricoCompleto(filId) {
+    const btn = $('btnHistoricoCompleto');
+    try {
+        if (btn) btn.disabled = true;
+        const movs = await App.api(`api/filamentos.php?extrato=1&filamento_id=${filId}&limite=500`);
+        renderizarMovimentos(movs || []);
+        if (btn) btn.textContent = `${(movs || []).length} movimento(s)`;
+    } catch (e) {
+        App.toast(e.message, 'erro');
+        if (btn) btn.disabled = false;
+    }
+}
+
+function renderizarMovimentos(movs) {
         const tbodyMov = $('tabelaMovimentacoesDetalhes');
-        const movs = info.movimentacoes_recentes || [];
         if (!movs.length) {
             tbodyMov.innerHTML = '<tr><td colspan="7" class="vazio">Nenhuma movimentação registrada.</td></tr>';
         } else {
@@ -498,18 +521,13 @@ async function abrirDetalhesLotes(filId) {
                     <td style="font-size:12px;">${App.dataHora(m.criado_em)}</td>
                     <td><span class="badge-tipo ${m.tipo === 'compra' ? 'simples' : (m.tipo === 'ajuste' ? 'componente' : 'composto')}" style="font-size:10.5px;">${esc(m.tipo)}</span></td>
                     <td class="num" style="font-weight: 700; color: ${corNum};">${sinal} g</td>
-                    <td class="num">${Number(m.saldo_posterior_gramas || 0).toLocaleString('pt-BR')} g</td>
+                    <td class="num" style="${Number(m.saldo_posterior_gramas) < 0 ? 'color: var(--perigo); font-weight:700;' : ''}">${Number(m.saldo_posterior_gramas || 0).toLocaleString('pt-BR')} g</td>
                     <td class="num">${App.moeda(m.custo_total)}</td>
                     <td style="font-size:12px;">${esc(m.observacoes || '—')}</td>
                     <td style="font-size:12px; color:var(--text-3);">${esc(m.usuario_nome || '—')}</td>
                 </tr>`;
             }).join('');
         }
-
-        App.modal.abrir('modalDetalhesFilamento');
-    } catch (e) {
-        App.toast(e.message, 'erro');
-    }
 }
 
 const editarFilamento = id => abrirModalFilamento(filamentos.find(f => f.id === id));

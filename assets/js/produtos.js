@@ -259,7 +259,7 @@ async function abrirCustosProduto(id) {
         // Detalhe de cálculo PEPS por cor
         const cFil = detalhe.calculo_custo_filamento;
         if (cFil && cFil.cores && cFil.cores.length > 0) {
-            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `PEPS ativo (${cFil.cores.length} cor/cores)`;
+            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `Custo médio (${cFil.cores.length} cor/cores)`;
             if ($('custosTabelaCorPeps')) {
                 $('custosTabelaCorPeps').innerHTML = cFil.cores.map(c => `
                     <tr>
@@ -1049,8 +1049,8 @@ async function abrirModal(p = null) {
                         if (cFil.peso_total_gramas > 0 && !detalhe.tem_pecas && (!modalProdCores.length)) {
                             if ($('prodPeso')) $('prodPeso').value = Number(cFil.peso_total_gramas);
                         }
-                        if ($('tagCustoOrigem')) $('tagCustoOrigem').textContent = `PEPS ativo (${cFil.cores?.length || 0} cor/cores)`;
-                        if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `PEPS ativo (${cFil.cores?.length || 0} cor/cores)`;
+                        if ($('tagCustoOrigem')) $('tagCustoOrigem').textContent = `Custo médio (${cFil.cores?.length || 0} cor/cores)`;
+                        if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `Custo médio (${cFil.cores?.length || 0} cor/cores)`;
                     }
                 }
                 recalcularFormacaoPreco(false);
@@ -1830,7 +1830,7 @@ $('btnAbrirCustosDoProduto')?.addEventListener('click', () => {
     if (editandoId) {
         abrirCustosProduto(editandoId);
     } else {
-        App.toast('Cadastre o produto primeiro para abrir a precificação PEPS.', 'alerta');
+        App.toast('Cadastre o produto primeiro para abrir a precificação.', 'alerta');
     }
 });
 

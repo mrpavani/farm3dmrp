@@ -156,7 +156,7 @@ if ($method === 'GET') {
 
         $produto['tempo_producao_formatado'] = formatarTempoHHMMSS((int) ($produto['tempo_producao_segundos'] ?? 0));
 
-        // Enriquece com o cálculo dinâmico de custo de filamento baseado no PEPS atual
+        // Enriquece com o cálculo dinâmico de custo de filamento pelo custo médio da cor + material
         $infoCusto = calcularCustoFilamentoProduto($pdo, (int)$_GET['id']);
         $produto['calculo_custo_filamento'] = $infoCusto;
         if (!empty($infoCusto['peso_total_gramas'])) {
@@ -382,7 +382,7 @@ if ($method === 'POST') {
             }
         }
 
-        // Recalcula custos e formação de preço com base no PEPS e na composição de peças/cores
+        // Recalcula custos e formação de preço com base no custo médio e na composição de peças/cores
         $infoCusto = calcularCustoFilamentoProduto($pdo, $novoId);
         $custoFilCalculado = (float)($infoCusto['custo_filamento'] ?? 0.0);
         if ($custoFilCalculado > 0) {
@@ -692,7 +692,7 @@ if ($method === 'PUT') {
             }
         }
 
-        // Recalcula custos e formação de preço com base no PEPS e na composição de peças/cores
+        // Recalcula custos e formação de preço com base no custo médio e na composição de peças/cores
         $infoCusto = calcularCustoFilamentoProduto($pdo, $id);
         $custoFilCalculado = (float)($infoCusto['custo_filamento'] ?? 0.0);
         if ($custoFilCalculado > 0) {

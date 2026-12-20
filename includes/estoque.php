@@ -14,9 +14,13 @@
 // cor". Qualquer cor da peça serve para montar: o estoque da peça, para
 // fins de montagem, é a SOMA das suas cores.
 //
+// Filamento: o saldo é por cor + material (filamento_saldos), com custo
+// médio, e só includes/filamento.php mexe nele. Ver o topo daquele arquivo.
+//
 // Todas as funções assumem que quem chama abriu a transação.
 // ============================================================
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/filamento.php';
 
 // Grava uma linha no livro de movimentos. Ver migracao_008_movimentos.sql.
 // peca_id aqui é sempre o id da PEÇA (produto_pecas), não da variante de
@@ -210,44 +214,37 @@ function produzirProdutoPronto(PDO $pdo, int $produtoId, int $qtd, ?int $usuario
         'observacoes'  => $obsRegistro,
     ]);
 
-    // Baixa automática de filamento:
-    // Se foi informada uma cor de variação específica (ex.: "Azul", "Verde"), dá baixa DIRETO no estoque desse filamento!
-    if ($corEscolhida !== '' && (float)$prodSimples['peso_gramas'] > 0) {
-        $gastas = round((float)$prodSimples['peso_gramas'] * $qtd, 2);
-        darBaixaFilamentoConsumo($pdo, $corEscolhida, $gastas, [
+    // Baixa de filamento (sempre pela cor + material exatos; nunca cria carretel):
+    // - multicor (mais de uma cor em produto_cores): cada cor do cadastro, pelo peso dela (DEF-03);
+    // - uma cor: a cor escolhida no pedido, ou a do cadastro;
+    // - sem cor nenhuma: o grupo "Sem cor definida", que aparece para o dono decidir.
+    $stmtCores = $pdo->prepare("SELECT cor, material, peso_gramas FROM produto_cores WHERE produto_id = :id AND peso_gramas > 0 ORDER BY id");
+    $stmtCores->execute(['id' => $produtoId]);
+    $coresProd = $stmtCores->fetchAll();
+    $nome = $prodSimples['nome'] ?? "Produto #$produtoId";
+    $consumo = [];
+    if (count($coresProd) > 1) {
+        foreach ($coresProd as $cp) {
+            $consumo[] = ['cor' => (string) $cp['cor'], 'material' => $cp['material'], 'gramas' => round((float) $cp['peso_gramas'] * $qtd, 2)];
+        }
+    } else {
+        $cad = $coresProd[0] ?? null;
+        // Mesmo peso que calcularConsumoProduto usa: o da cor cadastrada, senão o do produto
+        $peso = (float) ($cad['peso_gramas'] ?? 0) > 0 ? (float) $cad['peso_gramas'] : (float) ($prodSimples['peso_gramas'] ?? 0);
+        $ehUmaCor = $corEscolhida !== '' && !preg_match('/\s[+|]\s/u', $corEscolhida);
+        $corUnica = $ehUmaCor ? $corEscolhida : (string) ($cad['cor'] ?? '');
+        $material = ($cad && mb_strtolower(trim((string) $cad['cor'])) === mb_strtolower(trim($corUnica))) ? $cad['material'] : null;
+        if ($peso > 0) $consumo[] = ['cor' => $corUnica, 'material' => $material, 'gramas' => round($peso * $qtd, 2)];
+    }
+    if ($consumo) {
+        baixarFilamento($pdo, $consumo, [
             'produto_id' => $produtoId,
             'pedido_item_id' => $contexto['pedido_item_id'] ?? null,
             'usuario_id' => $usuarioId,
-            'observacoes' => "Produção de {$qtd} un. do produto {$prodSimples['nome']} (Cor: {$corEscolhida})",
+            'observacoes' => "Produção de {$qtd} un. do produto {$nome}",
         ]);
-    } else {
-        // Baixa automática de filamento: se o produto possui variantes em produto_cores (multicor AMS), baixa CADA cor proporcionalmente
-        $stmtCores = $pdo->prepare("SELECT cor, peso_gramas FROM produto_cores WHERE produto_id = :id AND peso_gramas > 0");
-        $stmtCores->execute(['id' => $produtoId]);
-        $coresProd = $stmtCores->fetchAll();
-
-        if ($coresProd && count($coresProd) > 0) {
-            foreach ($coresProd as $cp) {
-                $gastasCor = round((float)$cp['peso_gramas'] * $qtd, 2);
-                if ($gastasCor > 0) {
-                    darBaixaFilamentoConsumo($pdo, (string)$cp['cor'], $gastasCor, [
-                        'produto_id' => $produtoId,
-                        'pedido_item_id' => $contexto['pedido_item_id'] ?? null,
-                        'usuario_id' => $usuarioId,
-                        'observacoes' => "Produção de {$qtd} un. do produto {$prodSimples['nome']} (Cor: {$cp['cor']})",
-                    ]);
-                }
-            }
-        } elseif ($prodSimples && (float)$prodSimples['peso_gramas'] > 0) {
-            $gastas = round((float)$prodSimples['peso_gramas'] * $qtd, 2);
-            darBaixaFilamentoConsumo($pdo, 'Padrão / Única', $gastas, [
-                'produto_id' => $produtoId,
-                'pedido_item_id' => $contexto['pedido_item_id'] ?? null,
-                'usuario_id' => $usuarioId,
-                'observacoes' => "Produção de {$qtd} un. do produto {$prodSimples['nome']}",
-            ]);
-        }
     }
+
 
     return $novoEstoque;
 }
@@ -370,7 +367,7 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
     if ($pecas) {
         $pecaIds = array_column($pecas, 'id');
         $in = implode(',', array_fill(0, count($pecaIds), '?'));
-        $stmtC = $pdo->prepare("SELECT id, peca_id, cor, estoque, peso_gramas, tempo_producao_segundos FROM produto_pecas_cores WHERE peca_id IN ($in) ORDER BY id ASC");
+        $stmtC = $pdo->prepare("SELECT id, peca_id, cor, material, estoque, peso_gramas, tempo_producao_segundos FROM produto_pecas_cores WHERE peca_id IN ($in) ORDER BY id ASC");
         $stmtC->execute($pecaIds);
         $coresPorPeca = [];
         foreach ($stmtC->fetchAll() as $c) {
@@ -398,10 +395,11 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
                     if ($corNome === '') $corNome = 'Padrão / Única';
                     // Se a cor tem peso_gramas especificado na variante, usa ele; senão usa da peça dividida ou integral
                     $pesoCor = $c['peso_gramas'] !== null ? (float) $c['peso_gramas'] : ($pesoPeca > 0 ? ($pesoPeca / $qtdCores) : 0.0);
-                    $coresConsumo1un[$corNome] = ($coresConsumo1un[$corNome] ?? 0.0) + ($pesoCor * $qtdNaPeca);
+                    $kc = $corNome . "\u{0}" . trim((string) ($c['material'] ?? ''));
+                    $coresConsumo1un[$kc] = ($coresConsumo1un[$kc] ?? 0.0) + ($pesoCor * $qtdNaPeca);
                 }
             } else {
-                $coresConsumo1un['Padrão / Única'] = ($coresConsumo1un['Padrão / Única'] ?? 0.0) + $pesoPecaTotal;
+                $coresConsumo1un["Padrão / Única\u{0}"] = ($coresConsumo1un["Padrão / Única\u{0}"] ?? 0.0) + $pesoPecaTotal;
             }
 
             $pecasDetalhe[] = [
@@ -416,7 +414,7 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
         }
     } else {
         // Produto sem peças na BOM: verifica se possui variantes de cores cadastradas em produto_cores
-        $stmtProdCores = $pdo->prepare("SELECT id, cor, peso_gramas, tempo_producao_segundos FROM produto_cores WHERE produto_id = :id ORDER BY id ASC");
+        $stmtProdCores = $pdo->prepare("SELECT id, cor, material, peso_gramas, tempo_producao_segundos FROM produto_cores WHERE produto_id = :id ORDER BY id ASC");
         $stmtProdCores->execute(['id' => $produtoId]);
         $prodCores = $stmtProdCores->fetchAll();
 
@@ -429,13 +427,14 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
                 $tSegs = (int) $pc['tempo_producao_segundos'];
                 $tempo1un += $tSegs;
                 $peso1un += $pGramas;
-                $coresConsumo1un[$cNome] = ($coresConsumo1un[$cNome] ?? 0.0) + $pGramas;
+                $kc = $cNome . "\u{0}" . trim((string) ($pc['material'] ?? ''));
+                $coresConsumo1un[$kc] = ($coresConsumo1un[$kc] ?? 0.0) + $pGramas;
             }
         } else {
             $tempo1un = (int) $prod['tempo_producao_segundos'];
             $peso1un = (float) $prod['peso_gramas'];
             if ($peso1un > 0) {
-                $coresConsumo1un['Padrão / Única'] = $peso1un;
+                $coresConsumo1un["Padrão / Única\u{0}"] = $peso1un;
             }
         }
     }
@@ -444,9 +443,11 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
     $pesoTotal = $peso1un * $quantidade;
 
     $coresTotal = [];
-    foreach ($coresConsumo1un as $cor => $g1un) {
+    foreach ($coresConsumo1un as $chaveCor => $g1un) {
+        [$cor, $mat] = explode("\u{0}", (string) $chaveCor, 2) + [1 => ''];
         $coresTotal[] = [
             'cor' => $cor,
+            'material' => $mat !== '' ? $mat : null,
             'gramas_1un' => round($g1un, 2),
             'gramas_total' => round($g1un * $quantidade, 2),
         ];
@@ -587,196 +588,136 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
 }
 
 // ============================================================
-// Módulo de Filamentos: PEPS (FIFO), Custo Médio e Baixa
+// Módulo de Filamentos: cascas finas sobre includes/filamento.php
+// (saldo por cor + material, custo médio). As funções antigas continuam
+// existindo com o mesmo nome e as mesmas chaves de resposta.
 // ============================================================
 
 /**
- * Normaliza e busca filamento por cor e opcionalmente por tipo/marca.
+ * Carretel ativo da cor (igualdade, nunca "parecida"). Cor vazia ou
+ * "Padrão / Única" não aponta para carretel nenhum.
  */
 function buscarFilamentoPorCor(PDO $pdo, string $cor, ?string $tipo = null): ?array {
-    $corLimpa = trim($cor);
-    if ($corLimpa === '' || $corLimpa === 'Padrão / Única') {
-        // Se cor genérica, tenta achar qualquer filamento ativo
-        $stmt = $pdo->query("SELECT * FROM filamentos WHERE ativo = 1 ORDER BY estoque_gramas DESC, id ASC LIMIT 1");
-        return $stmt->fetch() ?: null;
-    }
+    $corLimpa = normalizarCorFilamento($cor);
+    if ($corLimpa === COR_SEM_DEFINICAO) return null;
 
     $params = ['cor' => $corLimpa];
-    $sql = "SELECT * FROM filamentos WHERE ativo = 1 AND (LOWER(TRIM(cor)) = LOWER(:cor) OR cor LIKE :corLike)";
-    $params['corLike'] = '%' . $corLimpa . '%';
-
+    $sql = "SELECT * FROM filamentos WHERE ativo = 1 AND TRIM(cor) = :cor";
     if ($tipo) {
-        $sql .= " AND LOWER(tipo) = LOWER(:tipo)";
+        $sql .= " AND TRIM(tipo) = :tipo";
         $params['tipo'] = trim($tipo);
     }
     $sql .= " ORDER BY estoque_gramas DESC, id ASC LIMIT 1";
-
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
-    $fil = $stmt->fetch();
-    return $fil ?: null;
+    return $stmt->fetch() ?: null;
 }
 
 /**
- * Retorna o resumo consolidado de estoque agrupado exclusivamente por COR.
- * Alertas de estoque ('zerado', 'baixo', 'ok') são avaliados pela soma
- * de todas as gramas disponíveis na cor, independente do tipo ou marca do filamento.
+ * Resumo por COR (soma de todos os materiais), lido de filamento_saldos.
+ * O alerta ('zerado', 'baixo', 'ok') continua por cor, como na 017.
  */
 function obterResumoEstoqueCores(PDO $pdo): array {
-    $sql = "
-        SELECT 
-            TRIM(cor) AS cor,
-            COALESCE(MAX(cor_hex), '#6366f1') AS cor_hex,
-            COALESCE(SUM(estoque_gramas), 0.00) AS estoque_gramas,
-            COALESCE(MAX(estoque_minimo_gramas), 500.00) AS estoque_minimo_gramas,
-            COUNT(*) AS total_filamentos,
-            GROUP_CONCAT(DISTINCT tipo ORDER BY tipo SEPARATOR ', ') AS tipos,
-            GROUP_CONCAT(DISTINCT marca ORDER BY marca SEPARATOR ', ') AS marcas
-        FROM filamentos
-        WHERE ativo = 1
-        GROUP BY TRIM(cor)
-        ORDER BY cor ASC
-    ";
-    $stmt = $pdo->query($sql);
-    $linhas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $linhas = $pdo->query("
+        SELECT s.cor,
+               COALESCE(MAX(s.cor_hex), '#6366f1') AS cor_hex,
+               SUM(s.saldo_gramas) AS estoque_gramas,
+               MAX(s.minimo_gramas) AS estoque_minimo_gramas,
+               SUM(s.saldo_gramas * s.custo_medio_g) AS valor,
+               GROUP_CONCAT(DISTINCT s.material ORDER BY s.material SEPARATOR ', ') AS materiais
+        FROM filamento_saldos s
+        WHERE s.ativo = 1
+          AND (s.saldo_gramas <> 0 OR EXISTS (SELECT 1 FROM filamentos f WHERE f.saldo_id = s.id AND f.ativo = 1))
+        GROUP BY s.cor
+        ORDER BY s.cor ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+
+    $carreteis = [];
+    foreach ($pdo->query("
+        SELECT TRIM(cor) AS cor, COUNT(*) AS total,
+               GROUP_CONCAT(DISTINCT tipo ORDER BY tipo SEPARATOR ', ') AS tipos,
+               GROUP_CONCAT(DISTINCT marca ORDER BY marca SEPARATOR ', ') AS marcas
+        FROM filamentos WHERE ativo = 1 GROUP BY TRIM(cor)
+    ")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        $carreteis[mb_strtoupper($c['cor'], 'UTF-8')] = $c;
+    }
 
     $cores = [];
     foreach ($linhas as $r) {
         $corNome = trim($r['cor']);
         $gramas = (float) $r['estoque_gramas'];
         $minimo = (float) $r['estoque_minimo_gramas'];
-
-        $status = 'ok';
-        if ($gramas <= 0.0) {
-            $status = 'zerado';
-        } elseif ($gramas <= $minimo) {
-            $status = 'baixo';
-        }
-
+        $status = statusSaldo($gramas, $minimo);
         $chave = mb_strtoupper($corNome, 'UTF-8');
+        $car = $carreteis[$chave] ?? null;
         $cores[$chave] = [
             'cor' => $corNome,
             'cor_hex' => $r['cor_hex'] ?: '#6366f1',
             'estoque_gramas' => round($gramas, 2),
             'estoque_rolos' => round($gramas / 1000.0, 2),
             'estoque_minimo_gramas' => round($minimo, 2),
-            'total_filamentos' => (int) $r['total_filamentos'],
-            'tipos' => $r['tipos'] ?: '',
-            'marcas' => $r['marcas'] ?: '',
+            'total_filamentos' => $car ? (int) $car['total'] : 0,
+            'tipos' => $car['tipos'] ?? ($r['materiais'] ?: ''),
+            'marcas' => $car['marcas'] ?? '',
+            'materiais' => $r['materiais'] ?: '',
+            'valor_total_estoque' => round(max(0.0, (float) $r['valor']), 2),
+            'negativo' => $gramas < 0,
             'status' => $status,
             'em_alerta' => ($status !== 'ok'),
         ];
     }
-
     return $cores;
 }
 
 /**
- * Retorna os dados consolidados do filamento com:
- * - Saldo em gramas e rolos
- * - Custo Médio Ponderado (R$/kg e R$/g)
- * - Custo PEPS / Lote Atual Ativo (R$/kg e R$/g)
- * - Valor total em estoque
- * - Lotes ativos
- * - Status de alerta ('zerado', 'baixo', 'ok') AVALIADO ESTRITAMENTE POR COR
+ * Totais de filamento para o Painel, a tela de Filamento e os Relatórios.
+ * Sempre a partir de filamento_saldos (nunca somando carretel por carretel).
+ */
+function totaisFilamento(PDO $pdo): array {
+    $r = $pdo->query("
+        SELECT COALESCE(SUM(CASE WHEN saldo_gramas > 0 THEN saldo_gramas ELSE 0 END), 0) AS gramas,
+               COALESCE(SUM(CASE WHEN saldo_gramas > 0 THEN saldo_gramas * custo_medio_g ELSE 0 END), 0) AS valor
+        FROM filamento_saldos WHERE ativo = 1
+    ")->fetch(PDO::FETCH_ASSOC);
+    $g = (float) $r['gramas'];
+    $v = (float) $r['valor'];
+    return [
+        'total_gramas' => round($g, 2),
+        'total_kg' => round($g / 1000, 2),
+        'total_rolos' => round($g / 1000, 2),
+        'valor_total_estoque' => round($v, 2),
+        'custo_medio_geral_kg' => $g > 0 ? round($v / $g * 1000, 2) : 0.0,
+    ];
+}
+
+/**
+ * Dados de um carretel. O saldo mostrado é o do GRUPO (cor + material, todas
+ * as marcas), com o custo médio do grupo. custo_peps_g / custo_peps_kg
+ * continuam existindo e trazem o custo médio. Lotes são histórico de compra.
  */
 function obterResumoFilamento(PDO $pdo, int $filamentoId, ?array $coresCache = null): array {
     $stmt = $pdo->prepare("SELECT * FROM filamentos WHERE id = :id");
     $stmt->execute(['id' => $filamentoId]);
     $fil = $stmt->fetch();
-    if (!$fil) {
-        return [];
-    }
+    if (!$fil) return [];
 
-    $stmtLotes = $pdo->prepare("
-        SELECT * FROM filamento_lotes
-        WHERE filamento_id = :id
-        ORDER BY data_compra ASC, id ASC
-    ");
+    $g = $fil['saldo_id'] ? saldoFilamentoPorId($pdo, (int) $fil['saldo_id']) : buscarSaldoFilamento($pdo, $fil['cor'], $fil['tipo']);
+    $saldo = $g ? (float) $g['saldo_gramas'] : 0.0;
+    $custoG = $g ? (float) $g['custo_medio_g'] : CUSTO_FILAMENTO_ESTIMADO;
+    $estimado = $g ? (bool) $g['custo_estimado'] : true;
+
+    $stmtLotes = $pdo->prepare("SELECT * FROM filamento_lotes WHERE filamento_id = :id ORDER BY data_compra ASC, id ASC");
     $stmtLotes->execute(['id' => $filamentoId]);
     $todosLotes = $stmtLotes->fetchAll();
+    $ultimoLote = $todosLotes ? end($todosLotes) : null;
 
-    $lotesAtivos = [];
-    $gramasSaldoTotal = 0.0;
-    $valorTotalEstoque = 0.0;
-    $lotePepsAtivo = null;
-
-    foreach ($todosLotes as $lote) {
-        $saldo = (float) $lote['gramas_saldo'];
-        if ($saldo > 0) {
-            $lotesAtivos[] = $lote;
-            $gramasSaldoTotal += $saldo;
-            $valorTotalEstoque += ($saldo * (float) $lote['preco_por_grama']);
-            if ($lotePepsAtivo === null) {
-                $lotePepsAtivo = $lote;
-            }
-        }
-    }
-
-    // Se houver discrepância com filamentos.estoque_gramas, ajusta para o saldo real dos lotes
-    $estoqueGramas = max((float)$fil['estoque_gramas'], $gramasSaldoTotal);
-
-    $custoMedioGramas = $gramasSaldoTotal > 0 ? ($valorTotalEstoque / $gramasSaldoTotal) : 0.0;
-    $custoMedioKg = $custoMedioGramas * 1000.0;
-
-    // Se tem lote PEPS ativo, usa o preco_por_grama do primeiro lote com saldo;
-    // se não tem saldo em nenhum lote, usa o último lote comprado ou padrão 0.0900 (R$90/kg)
-    if ($lotePepsAtivo !== null) {
-        $custoPepsG = (float) $lotePepsAtivo['preco_por_grama'];
-    } elseif (!empty($todosLotes)) {
-        $ultimoLote = end($todosLotes);
-        $custoPepsG = (float) $ultimoLote['preco_por_grama'];
-    } else {
-        $custoPepsG = 0.0900; // fallback padrão R$ 90,00 por rolo de 1kg
-    }
-    $custoPepsKg = $custoPepsG * 1000.0;
-
-    // REGRA DE NEGÓCIO: O alerta de baixa ou zerado é SEMPRE por COR e nunca por tipo/marca isolado
     $corNome = trim($fil['cor'] ?? '');
     $chaveCor = mb_strtoupper($corNome, 'UTF-8');
-    $corInfo = null;
+    if ($coresCache === null) $coresCache = obterResumoEstoqueCores($pdo);
+    $corInfo = $coresCache[$chaveCor] ?? null;
+    $statusCor = $corInfo['status'] ?? statusSaldo($saldo, (float) ($g['minimo_gramas'] ?? $fil['estoque_minimo_gramas']));
 
-    if ($coresCache !== null && isset($coresCache[$chaveCor])) {
-        $corInfo = $coresCache[$chaveCor];
-    } else {
-        $stmtCor = $pdo->prepare("
-            SELECT 
-                COALESCE(SUM(estoque_gramas), 0.00) AS total_gramas,
-                COALESCE(MAX(estoque_minimo_gramas), 500.00) AS minimo_gramas,
-                COUNT(*) AS total_itens
-            FROM filamentos
-            WHERE ativo = 1 AND LOWER(TRIM(cor)) = LOWER(TRIM(:cor))
-        ");
-        $stmtCor->execute(['cor' => $corNome]);
-        $rowCor = $stmtCor->fetch(PDO::FETCH_ASSOC);
-        if ($rowCor) {
-            $gCor = (float) $rowCor['total_gramas'];
-            $mCor = (float) $rowCor['minimo_gramas'];
-            $stCor = 'ok';
-            if ($gCor <= 0.0) {
-                $stCor = 'zerado';
-            } elseif ($gCor <= $mCor) {
-                $stCor = 'baixo';
-            }
-            $corInfo = [
-                'cor' => $corNome,
-                'estoque_gramas' => $gCor,
-                'estoque_minimo_gramas' => $mCor,
-                'status' => $stCor,
-                'total_filamentos' => (int) $rowCor['total_itens'],
-                'em_alerta' => ($stCor !== 'ok'),
-            ];
-        }
-    }
-
-    $statusCor = $corInfo['status'] ?? 'ok';
-    $saldoCorTotal = $corInfo ? (float)$corInfo['estoque_gramas'] : $estoqueGramas;
-    $minimoCor = $corInfo ? (float)$corInfo['estoque_minimo_gramas'] : (float)$fil['estoque_minimo_gramas'];
-    $totalFilamentosMesmaCor = $corInfo ? (int)$corInfo['total_filamentos'] : 1;
-
-    // O status do filamento segue a situação DA COR
-    $status = $statusCor;
-
+    $nomeGrupo = trim(($g['material'] ?? $fil['tipo']) . ' ' . ($g['cor'] ?? $corNome));
     return [
         'id' => (int) $fil['id'],
         'nome' => $fil['nome'],
@@ -784,300 +725,96 @@ function obterResumoFilamento(PDO $pdo, int $filamentoId, ?array $coresCache = n
         'tipo' => $fil['tipo'],
         'cor' => $fil['cor'],
         'cor_hex' => $fil['cor_hex'] ?: '#6366f1',
-        'estoque_gramas' => round($estoqueGramas, 2),
-        'estoque_rolos' => round($estoqueGramas / 1000.0, 2),
+        'ativo' => (int) $fil['ativo'],
+        'estoque_gramas' => round($saldo, 2),
+        'estoque_rolos' => round($saldo / 1000.0, 2),
         'estoque_minimo_gramas' => (float) $fil['estoque_minimo_gramas'],
-        'saldo_cor_total' => round($saldoCorTotal, 2),
-        'estoque_minimo_cor' => round($minimoCor, 2),
-        'total_filamentos_mesma_cor' => $totalFilamentosMesmaCor,
+        'saldo_cor_total' => round($corInfo ? (float) $corInfo['estoque_gramas'] : $saldo, 2),
+        'estoque_minimo_cor' => round($corInfo ? (float) $corInfo['estoque_minimo_gramas'] : (float) $fil['estoque_minimo_gramas'], 2),
+        'total_filamentos_mesma_cor' => $corInfo ? (int) $corInfo['total_filamentos'] : 1,
         'status_cor' => $statusCor,
-        'status' => $status,
+        'status' => $statusCor,
         'alerta_cor' => ($statusCor !== 'ok'),
-        'valor_total_estoque' => round($valorTotalEstoque, 2),
-        'custo_medio_g' => round($custoMedioGramas, 4),
-        'custo_medio_kg' => round($custoMedioKg, 2),
-        'custo_peps_g' => round($custoPepsG, 4),
-        'custo_peps_kg' => round($custoPepsKg, 2),
-        'lote_ativo' => $lotePepsAtivo,
-        'total_lotes_ativos' => count($lotesAtivos),
-        'lotes_ativos' => $lotesAtivos,
+        'valor_total_estoque' => round(max(0.0, $saldo) * $custoG, 2),
+        'custo_medio_g' => round($custoG, 5),
+        'custo_medio_kg' => round($custoG * 1000.0, 2),
+        'custo_peps_g' => round($custoG, 4),
+        'custo_peps_kg' => round($custoG * 1000.0, 2),
+        'custo_estimado' => $estimado,
+        'saldo_id' => $g ? (int) $g['id'] : null,
+        'saldo_grupo' => $nomeGrupo,
+        'saldo_negativo' => $saldo < 0,
+        'lote_ativo' => $ultimoLote,
+        'total_lotes_ativos' => count($todosLotes),
+        'lotes_ativos' => $todosLotes,
         'todos_lotes' => $todosLotes,
     ];
 }
 
 /**
- * Cadastra uma nova entrada de lote / rolos de filamento.
- * Converte kg/rolo para gramas e calcula o custo por grama.
+ * Entrada de rolos (casca de registrarCompraFilamento). Devolve o id do lote.
  */
 function adicionarLoteFilamento(PDO $pdo, array $dados): int {
-    $filamentoId = (int) ($dados['filamento_id'] ?? 0);
-    $qtdRolos = max(1, (int) ($dados['quantidade_rolos'] ?? 1));
-    $pesoRoloGramas = (float) ($dados['peso_rolo_gramas'] ?? 1000.0);
-    if ($pesoRoloGramas <= 0) $pesoRoloGramas = 1000.0;
-
-    $precoRolo = (float) ($dados['preco_rolo'] ?? 0.0);
-    $precoTotal = (float) ($dados['preco_total'] ?? ($precoRolo * $qtdRolos));
-    if ($precoRolo <= 0 && $precoTotal > 0 && $qtdRolos > 0) {
-        $precoRolo = $precoTotal / $qtdRolos;
-    }
-
-    $pesoTotalGramas = $qtdRolos * $pesoRoloGramas;
-    $precoPorGrama = $pesoTotalGramas > 0 ? ($precoTotal / $pesoTotalGramas) : 0.0;
-    $dataCompra = !empty($dados['data_compra']) ? $dados['data_compra'] : date('Y-m-d');
-    $obs = trim($dados['observacoes'] ?? '');
-
-    $stmtFil = $pdo->prepare("SELECT estoque_gramas FROM filamentos WHERE id = :id FOR UPDATE");
-    $stmtFil->execute(['id' => $filamentoId]);
-    $fil = $stmtFil->fetch();
-    if (!$fil) {
-        throw new Exception('Filamento não encontrado.');
-    }
-
-    $saldoAnterior = (float) $fil['estoque_gramas'];
-    $saldoPosterior = $saldoAnterior + $pesoTotalGramas;
-
-    $stmtLote = $pdo->prepare("
-        INSERT INTO filamento_lotes
-            (filamento_id, quantidade_rolos, peso_rolo_gramas, peso_total_gramas, preco_rolo, preco_total, preco_por_grama, gramas_saldo, data_compra, observacoes)
-        VALUES
-            (:filamento_id, :quantidade_rolos, :peso_rolo_gramas, :peso_total_gramas, :preco_rolo, :preco_total, :preco_por_grama, :gramas_saldo, :data_compra, :observacoes)
-    ");
-    $stmtLote->execute([
-        'filamento_id' => $filamentoId,
-        'quantidade_rolos' => $qtdRolos,
-        'peso_rolo_gramas' => $pesoRoloGramas,
-        'peso_total_gramas' => $pesoTotalGramas,
-        'preco_rolo' => $precoRolo,
-        'preco_total' => $precoTotal,
-        'preco_por_grama' => round($precoPorGrama, 4),
-        'gramas_saldo' => $pesoTotalGramas,
-        'data_compra' => $dataCompra,
-        'observacoes' => $obs ?: null,
-    ]);
-    $loteId = (int) $pdo->lastInsertId();
-
-    $pdo->prepare("UPDATE filamentos SET estoque_gramas = :novo WHERE id = :id")
-        ->execute(['novo' => $saldoPosterior, 'id' => $filamentoId]);
-
-    $pdo->prepare("
-        INSERT INTO filamento_movimentacoes
-            (filamento_id, lote_id, tipo, gramas, saldo_anterior_gramas, saldo_posterior_gramas, preco_por_grama, custo_total, usuario_id, observacoes)
-        VALUES
-            (:filamento_id, :lote_id, 'compra', :gramas, :saldo_anterior, :saldo_posterior, :preco_por_grama, :custo_total, :usuario_id, :observacoes)
-    ")->execute([
-        'filamento_id' => $filamentoId,
-        'lote_id' => $loteId,
-        'gramas' => $pesoTotalGramas,
-        'saldo_anterior' => $saldoAnterior,
-        'saldo_posterior' => $saldoPosterior,
-        'preco_por_grama' => round($precoPorGrama, 4),
-        'custo_total' => $precoTotal,
-        'usuario_id' => $dados['usuario_id'] ?? null,
-        'observacoes' => "Entrada de {$qtdRolos} rolo(s) de " . ($pesoRoloGramas >= 1000 ? ($pesoRoloGramas/1000).'kg' : "{$pesoRoloGramas}g") . ($obs ? " · $obs" : ''),
-    ]);
-
-    return $loteId;
+    return registrarCompraFilamento($pdo, $dados)['lote_id'];
 }
 
 /**
- * Dá baixa de consumo de filamento pela regra PEPS (FIFO).
- * - Identifica a cor do filamento
- * - Consome primeiro do lote com saldo mais antigo
- * - Se esgotar o lote mais antigo, passa automaticamente para o próximo
- * - Registra o custo consumido e a movimentação
+ * Consumo de uma cor (casca de baixarFilamento). Nunca cria carretel; saldo
+ * negativo é permitido e volta em 'aviso'.
  */
 function darBaixaFilamentoConsumo(PDO $pdo, string $cor, float $gramas, array $origem = []): array {
     if ($gramas <= 0) {
-        return ['ok' => true, 'gramas_baixadas' => 0.0, 'custo_total' => 0.0];
+        return ['ok' => true, 'gramas_baixadas' => 0.0, 'custo_total' => 0.0, 'baixas' => [], 'aviso' => null];
     }
-
-    $fil = buscarFilamentoPorCor($pdo, $cor, $origem['tipo'] ?? null);
-    if (!$fil) {
-        // Se ainda não cadastrou o filamento para esta cor, cria um registro inicial
-        $nomeAuto = trim(($origem['tipo'] ?? 'PLA') . ' ' . ($cor ?: 'Padrão'));
-        $stmtCria = $pdo->prepare("
-            INSERT INTO filamentos (nome, marca, tipo, cor, estoque_gramas, ativo)
-            VALUES (:nome, 'Genérica', :tipo, :cor, 0.00, 1)
-        ");
-        $stmtCria->execute([
-            'nome' => $nomeAuto,
-            'tipo' => $origem['tipo'] ?? 'PLA',
-            'cor' => $cor ?: 'Padrão',
-        ]);
-        $filId = (int) $pdo->lastInsertId();
-        $fil = ['id' => $filId, 'estoque_gramas' => 0.0, 'nome' => $nomeAuto, 'cor' => $cor ?: 'Padrão'];
-    }
-
-    $filId = (int) $fil['id'];
-
-    // Busca os lotes com saldo > 0 em ordem cronológica (PEPS / FIFO)
-    $stmtLotes = $pdo->prepare("
-        SELECT * FROM filamento_lotes
-        WHERE filamento_id = :id AND gramas_saldo > 0
-        ORDER BY data_compra ASC, id ASC
-        FOR UPDATE
-    ");
-    $stmtLotes->execute(['id' => $filId]);
-    $lotes = $stmtLotes->fetchAll();
-
-    $stmtFil = $pdo->prepare("SELECT estoque_gramas FROM filamentos WHERE id = :id FOR UPDATE");
-    $stmtFil->execute(['id' => $filId]);
-    $saldoEstoqueAtual = (float) $stmtFil->fetchColumn();
-
-    $restante = $gramas;
-    $custoTotalConsumido = 0.0;
-    $lotesAfetados = [];
-
-    $stmtUpdLote = $pdo->prepare("UPDATE filamento_lotes SET gramas_saldo = :saldo WHERE id = :id");
-    $stmtInsMov = $pdo->prepare("
-        INSERT INTO filamento_movimentacoes
-            (filamento_id, lote_id, tipo, gramas, saldo_anterior_gramas, saldo_posterior_gramas, preco_por_grama, custo_total, peca_id, produto_id, pedido_item_id, usuario_id, observacoes)
-        VALUES
-            (:filamento_id, :lote_id, :tipo, :gramas, :saldo_ant, :saldo_post, :preco_por_grama, :custo_total, :peca_id, :produto_id, :pedido_item_id, :usuario_id, :observacoes)
-    ");
-
-    $saldoLoteCorrente = $saldoEstoqueAtual;
-
-    foreach ($lotes as $lote) {
-        if ($restante <= 0) break;
-        $saldoLote = (float) $lote['gramas_saldo'];
-        if ($saldoLote <= 0) continue;
-
-        $consumir = min($saldoLote, $restante);
-        $novoSaldoLote = $saldoLote - $consumir;
-        $precoGrama = (float) $lote['preco_por_grama'];
-        $custoFatia = $consumir * $precoGrama;
-        $custoTotalConsumido += $custoFatia;
-
-        $stmtUpdLote->execute(['saldo' => $novoSaldoLote, 'id' => $lote['id']]);
-
-        $saldoPost = max(0.0, $saldoLoteCorrente - $consumir);
-        $stmtInsMov->execute([
-            'filamento_id' => $filId,
-            'lote_id' => $lote['id'],
-            'tipo' => 'consumo_producao',
-            'gramas' => -$consumir,
-            'saldo_ant' => $saldoLoteCorrente,
-            'saldo_post' => $saldoPost,
-            'preco_por_grama' => $precoGrama,
-            'custo_total' => round($custoFatia, 2),
-            'peca_id' => $origem['peca_id'] ?? null,
-            'produto_id' => $origem['produto_id'] ?? null,
-            'pedido_item_id' => $origem['pedido_item_id'] ?? null,
-            'usuario_id' => $origem['usuario_id'] ?? null,
-            'observacoes' => ($origem['observacoes'] ?? 'Consumo em produção') . " · Lote #{$lote['id']} (" . ($novoSaldoLote <= 0 ? 'esgotado' : "restam {$novoSaldoLote}g") . ")",
-        ]);
-
-        $saldoLoteCorrente = $saldoPost;
-        $restante -= $consumir;
-        $lotesAfetados[] = ['lote_id' => $lote['id'], 'consumido' => $consumir, 'novo_saldo' => $novoSaldoLote];
-    }
-
-    // Se ainda restou gramas além do que havia nos lotes (estoque insuficiente de lotes)
-    if ($restante > 0) {
-        // Custo fallback
-        $precoFallback = !empty($lotes) ? (float)end($lotes)['preco_por_grama'] : 0.0900;
-        $custoFatia = $restante * $precoFallback;
-        $custoTotalConsumido += $custoFatia;
-        $saldoPost = $saldoLoteCorrente - $restante; // pode ficar negativo no registro indicando falta
-
-        $stmtInsMov->execute([
-            'filamento_id' => $filId,
-            'lote_id' => null,
-            'tipo' => 'consumo_producao',
-            'gramas' => -$restante,
-            'saldo_ant' => $saldoLoteCorrente,
-            'saldo_post' => $saldoPost,
-            'preco_por_grama' => $precoFallback,
-            'custo_total' => round($custoFatia, 2),
-            'peca_id' => $origem['peca_id'] ?? null,
-            'produto_id' => $origem['produto_id'] ?? null,
-            'pedido_item_id' => $origem['pedido_item_id'] ?? null,
-            'usuario_id' => $origem['usuario_id'] ?? null,
-            'observacoes' => ($origem['observacoes'] ?? 'Consumo em produção') . " (excedente além do estoque registrado de lotes)",
-        ]);
-        $saldoLoteCorrente = $saldoPost;
-    }
-
-    // Atualiza o saldo consolidado do filamento
-    $novoSaldoFilamento = max(0.0, $saldoEstoqueAtual - $gramas);
-    $pdo->prepare("UPDATE filamentos SET estoque_gramas = :saldo WHERE id = :id")
-        ->execute(['saldo' => $novoSaldoFilamento, 'id' => $filId]);
-
+    $r = baixarFilamento($pdo, [['cor' => $cor, 'material' => $origem['material'] ?? ($origem['tipo'] ?? null), 'gramas' => $gramas]], $origem);
+    $b = $r['baixas'][0] ?? null;
+    $fil = $b ? buscarFilamentoPorCor($pdo, $b['cor'], $b['material']) : null;
     return [
         'ok' => true,
-        'filamento_id' => $filId,
-        'filamento_nome' => $fil['nome'],
+        'filamento_id' => $fil ? (int) $fil['id'] : null,
+        'filamento_nome' => $fil['nome'] ?? ($b ? "{$b['material']} {$b['cor']}" : ''),
         'gramas_consumidas' => $gramas,
-        'custo_total' => round($custoTotalConsumido, 2),
-        'novo_estoque' => $novoSaldoFilamento,
-        'lotes_afetados' => $lotesAfetados,
+        'custo_total' => $r['custo_total'],
+        'novo_estoque' => $b ? $b['saldo_depois'] : 0.0,
+        'lotes_afetados' => [],
+        'baixas' => $r['baixas'],
+        'aviso' => $r['aviso'],
     ];
 }
 
 /**
- * Calcula a composição de custos e o custo do filamento para 1 unidade do produto
- * usando o custo do lote ativo PEPS (ou fallback médio) para cada cor consumida.
+ * Custo do filamento para 1 unidade do produto, pelo custo médio de cada
+ * cor + material. Cor sem grupo usa o estimado (R$ 90/kg).
  */
 function calcularCustoFilamentoProduto(PDO $pdo, int $produtoId): array {
     $consumo = calcularConsumoProduto($pdo, $produtoId, 1);
     $cores = $consumo['cores'] ?? [];
-
     $custoFilamentoTotal = 0.0;
     $detalheCores = [];
+
+    if (empty($cores) && !empty($consumo['peso_gramas_1un']) && $consumo['peso_gramas_1un'] > 0) {
+        $cores = [['cor' => 'Padrão / Única', 'material' => null, 'gramas_1un' => (float) $consumo['peso_gramas_1un']]];
+    }
 
     foreach ($cores as $c) {
         $corNome = $c['cor'];
         $gramas = (float) $c['gramas_1un'];
-
+        $g = buscarSaldoFilamento($pdo, $corNome, $c['material'] ?? null);
+        $precoPorGrama = $g ? (float) $g['custo_medio_g'] : CUSTO_FILAMENTO_ESTIMADO;
         $fil = buscarFilamentoPorCor($pdo, $corNome);
-        $precoPorGrama = 0.0900; // default R$ 90,00 / 1000g = 0,09/g
-        $filNome = 'Padrão / Estimado (R$ 90/kg)';
-        $filId = null;
-
-        if ($fil) {
-            $filId = (int) $fil['id'];
-            $resumo = obterResumoFilamento($pdo, $filId);
-            $filNome = $resumo['nome'] ?? $fil['nome'];
-            $precoPorGrama = (float) ($resumo['custo_peps_g'] ?: ($resumo['custo_medio_g'] ?: 0.0900));
-        }
-
+        $filNome = $g ? ("{$g['material']} {$g['cor']}" . ((int) $g['custo_estimado'] ? ' (estimado R$ 90/kg)' : ' (custo médio)'))
+                      : 'Padrão / Estimado (R$ 90/kg)';
         $custoCor = round($gramas * $precoPorGrama, 2);
         $custoFilamentoTotal += $custoCor;
-
         $detalheCores[] = [
             'cor' => $corNome,
+            'material' => $g['material'] ?? normalizarMaterial($pdo, $c['material'] ?? null),
             'gramas' => $gramas,
-            'filamento_id' => $filId,
+            'filamento_id' => $fil ? (int) $fil['id'] : null,
             'filamento_nome' => $filNome,
-            'preco_por_grama' => $precoPorGrama,
+            'preco_por_grama' => round($precoPorGrama, 5),
             'preco_por_kg' => round($precoPorGrama * 1000, 2),
             'custo_total' => $custoCor,
-        ];
-    }
-
-    // Se o produto não tiver cores na BOM mas tiver peso_gramas direto
-    if (empty($cores) && !empty($consumo['peso_gramas_1un']) && $consumo['peso_gramas_1un'] > 0) {
-        $gramas = (float) $consumo['peso_gramas_1un'];
-        $fil = buscarFilamentoPorCor($pdo, 'Padrão / Única');
-        $precoPorGrama = 0.0900;
-        $filNome = 'Padrão / Estimado (R$ 90/kg)';
-        $filId = null;
-        if ($fil) {
-            $filId = (int) $fil['id'];
-            $resumo = obterResumoFilamento($pdo, $filId);
-            $filNome = $resumo['nome'] ?? $fil['nome'];
-            $precoPorGrama = (float) ($resumo['custo_peps_g'] ?: 0.0900);
-        }
-        $custoFilamentoTotal = round($gramas * $precoPorGrama, 2);
-        $detalheCores[] = [
-            'cor' => 'Padrão / Única',
-            'gramas' => $gramas,
-            'filamento_id' => $filId,
-            'filamento_nome' => $filNome,
-            'preco_por_grama' => $precoPorGrama,
-            'preco_por_kg' => round($precoPorGrama * 1000, 2),
-            'custo_total' => $custoFilamentoTotal,
         ];
     }
 
@@ -1090,16 +827,12 @@ function calcularCustoFilamentoProduto(PDO $pdo, int $produtoId): array {
 }
 
 /**
- * Realiza o planejamento e diagnóstico de estoque de filamento para um conjunto
- * de itens (pedidos grandes, carteira de produção ou simulação de evento).
- *
- * Calcula:
- * - Gramas e rolos necessários por cor
- * - Custo financeiro estimado (via PEPS dos lotes em estoque + custo de compra do que faltar)
- * - Alerta explícito caso a quantidade de filamento não dê por cor
+ * Planejamento de filamento para um conjunto de itens (carteira de produção
+ * ou simulação de evento): gramas e rolos por cor + material, custo pelo
+ * custo médio, e alerta quando o saldo não dá.
  */
 function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
-    $demandaPorCor = [];
+    $demanda = [];
     $tempoTotalSegundos = 0;
     $pesoTotalGramas = 0.0;
     $produtosDetalhados = [];
@@ -1123,17 +856,16 @@ function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
             'cores' => $infoProd['cores'] ?? [],
         ];
 
-        foreach ($infoProd['cores'] as $c) {
-            $corNome = trim($c['cor']);
-            if ($corNome === '') $corNome = 'Padrão / Única';
-            $gTot = (float) $c['gramas_total'];
-            $demandaPorCor[$corNome] = ($demandaPorCor[$corNome] ?? 0.0) + $gTot;
+        $linhas = $infoProd['cores'] ?? [];
+        if (empty($linhas) && !empty($infoProd['peso_gramas_total'])) {
+            $linhas = [['cor' => 'Padrão / Única', 'material' => null, 'gramas_total' => (float) $infoProd['peso_gramas_total']]];
         }
-
-        // Se produto simples sem cores detalhadas
-        if (empty($infoProd['cores']) && !empty($infoProd['peso_gramas_total'])) {
-            $gTot = (float) $infoProd['peso_gramas_total'];
-            $demandaPorCor['Padrão / Única'] = ($demandaPorCor['Padrão / Única'] ?? 0.0) + $gTot;
+        foreach ($linhas as $c) {
+            $cor = trim($c['cor']) === '' ? 'Padrão / Única' : trim($c['cor']);
+            $mat = normalizarMaterial($pdo, $c['material'] ?? null);
+            $k = mb_strtoupper($cor, 'UTF-8') . "\u{0}" . $mat;
+            if (!isset($demanda[$k])) $demanda[$k] = ['cor' => $cor, 'material' => $mat, 'gramas' => 0.0];
+            $demanda[$k]['gramas'] += (float) $c['gramas_total'];
         }
     }
 
@@ -1142,83 +874,33 @@ function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
     $totalFaltas = 0;
     $rolosParaComprarTotal = 0;
 
-    foreach ($demandaPorCor as $cor => $gNecessaria) {
-        $corLimpa = trim($cor);
+    foreach ($demanda as $d) {
+        $cor = $d['cor'];
+        $gNecessaria = $d['gramas'];
+        $g = buscarSaldoFilamento($pdo, $cor, $d['material']);
+        $fil = buscarFilamentoPorCor($pdo, $cor, $d['material']) ?? buscarFilamentoPorCor($pdo, $cor);
 
-        // Busca estoque consolidado de todos os filamentos desta cor (independente de tipo/marca)
-        $stmtCor = $pdo->prepare("
-            SELECT 
-                COALESCE(SUM(estoque_gramas), 0.00) AS total_gramas,
-                COALESCE(MAX(cor_hex), '#6366f1') AS cor_hex,
-                COALESCE(MAX(tipo), 'PLA') AS tipo_exemplo,
-                COALESCE(MAX(marca), 'Genérica') AS marca_exemplo,
-                COALESCE(MAX(id), 0) AS fil_id_exemplo
-            FROM filamentos
-            WHERE ativo = 1 AND LOWER(TRIM(cor)) = LOWER(TRIM(:cor))
-        ");
-        $stmtCor->execute(['cor' => $corLimpa]);
-        $dadosCor = $stmtCor->fetch(PDO::FETCH_ASSOC);
-
-        $filCadastrado = ($dadosCor && (int)$dadosCor['fil_id_exemplo'] > 0);
-        $estoqueAtual = $dadosCor ? (float)$dadosCor['total_gramas'] : 0.0;
-        $corHex = ($dadosCor && !empty($dadosCor['cor_hex'])) ? $dadosCor['cor_hex'] : '#6366f1';
-        $filId = $dadosCor ? (int)$dadosCor['fil_id_exemplo'] : null;
-        $tipo = $dadosCor['tipo_exemplo'] ?? 'PLA';
-        $marca = $dadosCor['marca_exemplo'] ?? 'Genérica';
-
-        // Busca lotes com saldo de todos os filamentos desta cor em ordem cronológica (PEPS/FIFO)
-        $stmtLotesCor = $pdo->prepare("
-            SELECT l.* 
-            FROM filamento_lotes l
-            JOIN filamentos f ON f.id = l.filamento_id
-            WHERE f.ativo = 1 AND LOWER(TRIM(f.cor)) = LOWER(TRIM(:cor)) AND l.gramas_saldo > 0
-            ORDER BY l.data_compra ASC, l.id ASC
-        ");
-        $stmtLotesCor->execute(['cor' => $corLimpa]);
-        $lotes = $stmtLotesCor->fetchAll(PDO::FETCH_ASSOC);
-
-        $precoMedioG = 0.0900;
-        if (!empty($lotes)) {
-            $precoMedioG = (float) $lotes[0]['preco_por_grama'];
-        } elseif ($filId) {
-            $resumoFil = obterResumoFilamento($pdo, $filId);
-            $precoMedioG = (float) ($resumoFil['custo_medio_g'] ?: ($resumoFil['custo_peps_g'] ?: 0.0900));
-        }
-
-        // Simula o consumo PEPS dos lotes para apurar o custo
-        $restanteDemanda = $gNecessaria;
-        $custoCor = 0.0;
-
-        foreach ($lotes as $lt) {
-            if ($restanteDemanda <= 0) break;
-            $saldoLt = (float) $lt['gramas_saldo'];
-            if ($saldoLt <= 0) continue;
-            $pegar = min($saldoLt, $restanteDemanda);
-            $custoCor += ($pegar * (float)$lt['preco_por_grama']);
-            $restanteDemanda -= $pegar;
-        }
-
-        // Se faltar filamento no estoque, calcula o custo do que terá que comprar
-        $faltaGramas = max(0.0, $gNecessaria - $estoqueAtual);
-        if ($restanteDemanda > 0) {
-            $custoCor += ($restanteDemanda * $precoMedioG);
-        }
-
+        $estoqueAtual = $g ? (float) $g['saldo_gramas'] : 0.0;
+        $precoG = $g ? (float) $g['custo_medio_g'] : CUSTO_FILAMENTO_ESTIMADO;
+        $custoCor = $gNecessaria * $precoG;
+        $faltaGramas = max(0.0, $gNecessaria - max(0.0, $estoqueAtual));
         $saldoProjetado = $estoqueAtual - $gNecessaria;
         $rolosComprar = $faltaGramas > 0 ? (int) ceil($faltaGramas / 1000.0) : 0;
         if ($faltaGramas > 0) {
             $totalFaltas++;
             $rolosParaComprarTotal += $rolosComprar;
         }
-
         $custoTotalGeral += $custoCor;
+        $rotulo = "{$d['material']} " . normalizarCorFilamento($cor);
 
         $diagnosticoCores[] = [
             'cor' => $cor,
-            'cor_hex' => $corHex,
-            'tipo' => $tipo,
-            'marca' => $marca,
-            'filamento_id' => $filId,
+            'cor_hex' => $g['cor_hex'] ?? ($fil['cor_hex'] ?? '#6366f1'),
+            'tipo' => $d['material'],
+            'material' => $d['material'],
+            'marca' => $fil['marca'] ?? 'Genérica',
+            'filamento_id' => $fil ? (int) $fil['id'] : null,
+            'saldo_id' => $g ? (int) $g['id'] : null,
             'filamento_cadastrado' => $fil !== null,
             'gramas_necessarias' => round($gNecessaria, 2),
             'rolos_necessarios' => round($gNecessaria / 1000.0, 2),
@@ -1228,16 +910,15 @@ function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
             'falta_gramas' => round($faltaGramas, 2),
             'rolos_comprar' => $rolosComprar,
             'custo_estimado' => round($custoCor, 2),
-            'preco_medio_kg' => round($precoMedioG * 1000.0, 2),
+            'preco_medio_kg' => round($precoG * 1000.0, 2),
             'status' => $faltaGramas > 0 ? 'falta' : ($saldoProjetado <= 300 ? 'limite' : 'ok'),
             'mensagem_alerta' => $faltaGramas > 0
-                ? sprintf('🚨 Faltam %.0fg! Comprar %d rolo(s) de 1kg da cor %s', $faltaGramas, $rolosComprar, $cor)
+                ? sprintf('🚨 Faltam %.0fg! Comprar %d rolo(s) de 1kg de %s', $faltaGramas, $rolosComprar, $rotulo)
                 : sprintf('✅ Estoque suficiente (sobrará %.0fg)', $saldoProjetado),
         ];
     }
 
-    // Ordena colocando primeiro as cores em falta
-    usort($diagnosticoCores, function($a, $b) {
+    usort($diagnosticoCores, function ($a, $b) {
         if ($a['falta_gramas'] > 0 && $b['falta_gramas'] <= 0) return -1;
         if ($b['falta_gramas'] > 0 && $a['falta_gramas'] <= 0) return 1;
         return $b['gramas_necessarias'] <=> $a['gramas_necessarias'];
@@ -1256,4 +937,3 @@ function planejarConsumoFilamento(PDO $pdo, array $itensDemanda): array {
         'produtos' => $produtosDetalhados,
     ];
 }
-
