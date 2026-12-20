@@ -15,6 +15,7 @@ async function carregar() {
         renderizarKpis(res.resumo || {});
         renderizarCores(coresFilamentos);
         renderizar();
+        carregarFantasmas();
     } catch (e) {
         App.toast(e.message, 'erro');
         filamentos = [];
@@ -34,9 +35,9 @@ function renderizarKpis(kpi) {
         const qtd = kpi.qtd_alertas || 0;
         $('kpiAlertasQtd').textContent = qtd;
         if (qtd > 0) {
-            $('kpiAlertasQtd').style.color = 'var(--perigo)';
+            $('kpiAlertasQtd').style.color = 'var(--danger)';
         } else {
-            $('kpiAlertasQtd').style.color = 'var(--sucesso)';
+            $('kpiAlertasQtd').style.color = 'var(--success)';
         }
     }
 }
@@ -170,9 +171,9 @@ function renderizar() {
                 <span class="badge-tipo componente" style="font-size:11px;">${esc(f.tipo)}</span>
                 <span class="sub-linha">${esc(f.marca)}</span>
             </td>
-            <td class="num" style="font-weight: 700; font-size: 14px;${gramas < 0 ? ' color: var(--perigo);' : ''}" title="Saldo de ${esc(f.saldo_grupo || f.cor)} somando todas as marcas">
+            <td class="num" style="font-weight: 700; font-size: 14px;${gramas < 0 ? ' color: var(--danger);' : ''}" title="Saldo de ${esc(f.saldo_grupo || f.cor)} somando todas as marcas">
                 ${gramas.toLocaleString('pt-BR')} g
-                <span class="sub-linha" style="font-size:11px; font-weight:400; color:${gramas < 0 ? 'var(--perigo)' : 'var(--text-3)'};">${gramas < 0 ? 'confira o inventário' : `saldo de ${esc(f.saldo_grupo || f.cor)} (todas as marcas)`}</span>
+                <span class="sub-linha" style="font-size:11px; font-weight:400; color:${gramas < 0 ? 'var(--danger)' : 'var(--text-3)'};">${gramas < 0 ? 'confira o inventário' : `saldo de ${esc(f.saldo_grupo || f.cor)} (todas as marcas)`}</span>
             </td>
             <td class="num" style="color: var(--text-2);">
                 ${rolos.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} un
@@ -400,7 +401,7 @@ function atualizarDiferencaAjuste(saldoAtual) {
     const inputDiff = $('ajusteDiferenca');
     if (inputDiff) {
         inputDiff.value = (diff >= 0 ? `+${diff.toLocaleString('pt-BR')} g` : `${diff.toLocaleString('pt-BR')} g`);
-        inputDiff.style.color = diff < 0 ? 'var(--perigo)' : 'var(--sucesso)';
+        inputDiff.style.color = diff < 0 ? 'var(--danger)' : 'var(--success)';
     }
 }
 
@@ -445,7 +446,7 @@ async function abrirDetalhesLotes(filId) {
         $('detSubModal').textContent = `Saldo de ${info.saldo_grupo || info.cor} somando todas as marcas. O custo usado é o médio.`;
 
         $('detSaldoGramas').textContent = `${Number(info.estoque_gramas || 0).toLocaleString('pt-BR')} g${Number(info.estoque_gramas) < 0 ? ' (confira o inventário)' : ''}`;
-        $('detSaldoGramas').style.color = Number(info.estoque_gramas) < 0 ? 'var(--perigo)' : '';
+        $('detSaldoGramas').style.color = Number(info.estoque_gramas) < 0 ? 'var(--danger)' : '';
         $('detSaldoRolos').textContent = `${Number(info.estoque_rolos || 0).toFixed(2)} rolos`;
         $('detCustoMedio').textContent = `${App.moeda(info.custo_medio_kg || 0)} / kg`;
         $('detCustoPeps').textContent = info.lote_ativo ? `${App.moeda((Number(info.lote_ativo.preco_por_grama) || 0) * 1000)} / kg` : '—';
@@ -514,14 +515,14 @@ function renderizarMovimentos(movs) {
             tbodyMov.innerHTML = movs.map(m => {
                 const g = Number(m.gramas) || 0;
                 const sinal = g > 0 ? `+${g.toLocaleString('pt-BR')}` : `${g.toLocaleString('pt-BR')}`;
-                const corNum = g > 0 ? 'var(--sucesso)' : 'var(--perigo)';
+                const corNum = g > 0 ? 'var(--success)' : 'var(--danger)';
 
                 return `
                 <tr>
                     <td style="font-size:12px;">${App.dataHora(m.criado_em)}</td>
                     <td><span class="badge-tipo ${m.tipo === 'compra' ? 'simples' : (m.tipo === 'ajuste' ? 'componente' : 'composto')}" style="font-size:10.5px;">${esc(m.tipo)}</span></td>
                     <td class="num" style="font-weight: 700; color: ${corNum};">${sinal} g</td>
-                    <td class="num" style="${Number(m.saldo_posterior_gramas) < 0 ? 'color: var(--perigo); font-weight:700;' : ''}">${Number(m.saldo_posterior_gramas || 0).toLocaleString('pt-BR')} g</td>
+                    <td class="num" style="${Number(m.saldo_posterior_gramas) < 0 ? 'color: var(--danger); font-weight:700;' : ''}">${Number(m.saldo_posterior_gramas || 0).toLocaleString('pt-BR')} g</td>
                     <td class="num">${App.moeda(m.custo_total)}</td>
                     <td style="font-size:12px;">${esc(m.observacoes || '—')}</td>
                     <td style="font-size:12px; color:var(--text-3);">${esc(m.usuario_nome || '—')}</td>
@@ -531,6 +532,96 @@ function renderizarMovimentos(movs) {
 }
 
 const editarFilamento = id => abrirModalFilamento(filamentos.find(f => f.id === id));
+
+// -------------------------------------------------------------------------
+// Filamentos para decidir: juntar a uma cor real ou desativar
+// -------------------------------------------------------------------------
+const MOTIVO_FANTASMA = {
+    texto_multicor: "Nome com várias cores (criado pela produção)",
+    sem_cor: "Produção sem cor definida",
+    generica: "Criado sozinho (\"Genérica\", sem compra)",
+    sem_carretel: "Consumo de uma cor sem carretel cadastrado",
+    negativo: "Saldo negativo: pese os rolos e ajuste",
+};
+
+async function carregarFantasmas() {
+    const quadro = $("quadroFantasmas");
+    if (!quadro) return;
+    try {
+        const r = await App.api("api/filamentos.php?fantasmas=1");
+        renderizarFantasmas(r.fantasmas || [], r.destinos || []);
+    } catch (e) {
+        quadro.hidden = true;
+    }
+}
+
+function renderizarFantasmas(lista, destinos) {
+    const quadro = $("quadroFantasmas");
+    const el = $("listaFantasmas");
+    if (!quadro || !el) return;
+    quadro.hidden = lista.length === 0;
+    if (!lista.length) { el.innerHTML = ""; return; }
+    const opcoes = destinos.map(d => `<option value="${d.saldo_id}">${esc(d.material)} ${esc(d.cor)} (${App.fmtInt.format(d.saldo_gramas)} g)</option>`).join("");
+    el.innerHTML = lista.map(f => {
+        const neg = Number(f.saldo_gramas) < 0;
+        return `
+        <div class="fantasma-linha" data-saldo="${f.saldo_id}" data-nome="${esc(f.material + " " + f.cor)}" data-gramas="${Number(f.saldo_gramas)}">
+            <div class="fantasma-cor">
+                <span class="swatch" style="background-color:${esc(f.cor_hex || "#6366f1")};"></span>
+                <div><strong>${esc(f.material)} ${esc(f.cor)}</strong><small>${esc(MOTIVO_FANTASMA[f.motivo] || f.motivo)}</small></div>
+            </div>
+            <div class="fantasma-saldo ${neg ? "negativo" : ""}">${App.fmtInt.format(f.saldo_gramas)} g</div>
+            <div class="fantasma-acoes">
+                ${f.motivo === "negativo" && f.filamento_ids.length ? `<button type="button" class="secundario pequeno" data-acao="ajustar" data-fil="${f.filamento_ids[0]}">Ajustar na balança</button>` : `
+                <select aria-label="Cor real para juntar ${esc(f.material + " " + f.cor)}">
+                    <option value="">Juntar a qual cor?</option>${opcoes}
+                </select>
+                <button type="button" class="secundario pequeno" data-acao="juntar">Juntar</button>
+                <button type="button" class="secundario pequeno" data-acao="desativar">Desativar</button>`}
+            </div>
+        </div>`;
+    }).join("");
+}
+
+$("listaFantasmas")?.addEventListener("click", async ev => {
+    const btn = ev.target.closest("button[data-acao]");
+    if (!btn) return;
+    const linha = btn.closest(".fantasma-linha");
+    if (btn.dataset.acao === "ajustar") {
+        // Cor real com saldo negativo: o certo é pesar os rolos e corrigir o saldo
+        abrirAjusteBalanca(parseInt(btn.dataset.fil, 10));
+        return;
+    }
+    const saldoId = parseInt(linha.dataset.saldo, 10);
+    const nome = linha.dataset.nome;
+    const gramas = Number(linha.dataset.gramas) || 0;
+    let corpo, acao, pergunta, titulo;
+    if (btn.dataset.acao === "juntar") {
+        const sel = linha.querySelector("select");
+        const para = parseInt(sel.value, 10);
+        if (!para) { App.toast("Escolha a cor real para juntar.", "alerta"); sel.focus(); return; }
+        const nomePara = sel.options[sel.selectedIndex].textContent.replace(/\s*\(.*\)$/, "");
+        acao = "juntar_fantasma";
+        corpo = { de_saldo_id: saldoId, para_saldo_id: para };
+        titulo = "Juntar cor";
+        pergunta = `Juntar "${nome}" a "${nomePara}"?\n\nO saldo (${App.fmtInt.format(gramas)} g) passa para ${nomePara}, e "${nome}" sai da lista. O histórico antigo continua guardado.`;
+    } else {
+        acao = "desativar_fantasma";
+        corpo = { saldo_id: saldoId };
+        titulo = "Desativar cor";
+        pergunta = `Desativar "${nome}"?\n\nEla sai da lista e das telas. Se a produção usar essa cor de novo, ela volta a aparecer aqui.`;
+    }
+    if (!await App.confirmar(pergunta, { titulo, botao: titulo.split(" ")[0] })) return;
+    btn.disabled = true;
+    try {
+        const r = await App.api(`api/filamentos.php?acao=${acao}`, "POST", corpo);
+        App.toast(r.mensagem || "Feito.");
+        carregar();
+    } catch (e) {
+        App.toast(e.message, "erro");
+        btn.disabled = false;
+    }
+});
 
 // Event Listeners
 $('btnNovoFilamento')?.addEventListener('click', () => abrirModalFilamento());

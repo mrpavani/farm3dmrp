@@ -46,9 +46,15 @@ function sincronizarMinimoDaCor(PDO $pdo, string $cor, float $minimo): void {
 // GET /api/filamentos.php?extrato=1&saldo_id=N       (histórico de uma cor + material)
 // GET /api/filamentos.php?resumo=1
 // GET /api/filamentos.php?cores=1
+// GET /api/filamentos.php?fantasmas=1                (cores para o dono decidir)
 // ------------------------------------------------------------
 if ($method === 'GET') {
     $id = (int) ($_GET['id'] ?? 0);
+
+    // Filamentos para o dono decidir (juntar a uma cor real ou desativar)
+    if (!empty($_GET['fantasmas'])) {
+        jsonResponse(['fantasmas' => listarFantasmas($pdo), 'destinos' => destinosDeFantasma($pdo)]);
+    }
 
     if (!empty($_GET['cores'])) {
         jsonResponse(array_values(obterResumoEstoqueCores($pdo)));
@@ -130,10 +136,30 @@ if ($method === 'GET') {
 // POST /api/filamentos.php                       (cadastro, com lote inicial opcional)
 // POST /api/filamentos.php?acao=entrada_lote     (compra de rolos)
 // POST /api/filamentos.php?acao=ajuste_estoque   (conferência na balança)
+// POST /api/filamentos.php?acao=juntar_fantasma  {de_saldo_id, para_saldo_id}
+// POST /api/filamentos.php?acao=desativar_fantasma {saldo_id}
 // ------------------------------------------------------------
 if ($method === 'POST') {
     $acao = $_GET['acao'] ?? '';
     $b = readJsonBody();
+
+    if ($acao === 'juntar_fantasma' || $acao === 'desativar_fantasma') {
+        $pdo->beginTransaction();
+        try {
+            if ($acao === 'juntar_fantasma') {
+                juntarFantasma($pdo, (int) ($b['de_saldo_id'] ?? 0), (int) ($b['para_saldo_id'] ?? 0), (int) $usuario['id']);
+                $msg = 'Cor juntada. O saldo passou para a cor escolhida.';
+            } else {
+                desativarFantasma($pdo, (int) ($b['saldo_id'] ?? 0));
+                $msg = 'Cor desativada.';
+            }
+            $pdo->commit();
+            jsonResponse(['ok' => true, 'mensagem' => $msg, 'fantasmas' => listarFantasmas($pdo), 'destinos' => destinosDeFantasma($pdo)]);
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            jsonError($e->getMessage());
+        }
+    }
 
     if ($acao === 'entrada_lote') {
         $filId = (int) ($b['filamento_id'] ?? 0);

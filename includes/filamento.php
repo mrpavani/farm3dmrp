@@ -133,7 +133,8 @@ function lancarFilamento(PDO $pdo, int $saldoId, float $gramas, string $tipo, ar
         $filId = $st->fetchColumn() ?: null;
     }
 
-    $pdo->prepare('UPDATE filamento_saldos SET saldo_gramas = :s WHERE id = :id')->execute(['s' => $depois, 'id' => $saldoId]);
+    // Grupo desativado que volta a ter movimento reaparece (o dono decide de novo)
+    $pdo->prepare('UPDATE filamento_saldos SET saldo_gramas = :s, ativo = 1 WHERE id = :id')->execute(['s' => $depois, 'id' => $saldoId]);
     $pdo->prepare('
         INSERT INTO filamento_movimentacoes
             (filamento_id, saldo_id, lote_id, tipo, gramas, saldo_anterior_gramas, saldo_posterior_gramas,
@@ -318,4 +319,111 @@ function baixasDaRequisicao(?array $nova = null): array {
         if (!empty($nova['aviso'])) $todas['aviso'] = $todas['aviso'] ? $todas['aviso'] . '; ' . $nova['aviso'] : $nova['aviso'];
     }
     return $todas;
+}
+
+// ------------------------------------------------------------
+// Filamentos fantasma: grupos que não são uma cor real com carretel de marca.
+// O dono decide um por um: juntar a uma cor real, ou desativar.
+// Motivos: texto_multicor ("Azul + Verde"), sem_cor ("Sem cor definida"),
+// generica (só carretéis "Genérica" criados pelo código antigo, sem compra),
+// sem_carretel (cor que só existe porque houve consumo), negativo (saldo < 0).
+// ------------------------------------------------------------
+function listarFantasmas(PDO $pdo): array {
+    $grupos = $pdo->query("SELECT * FROM filamento_saldos WHERE ativo = 1 ORDER BY cor, material")->fetchAll(PDO::FETCH_ASSOC);
+    $carreteis = $pdo->query("
+        SELECT f.id, f.saldo_id, f.marca, f.ativo,
+               (SELECT COUNT(*) FROM filamento_lotes l WHERE l.filamento_id = f.id) AS lotes
+        FROM filamentos f WHERE f.saldo_id IS NOT NULL
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $porGrupo = [];
+    foreach ($carreteis as $c) $porGrupo[(int) $c['saldo_id']][] = $c;
+
+    $lista = [];
+    foreach ($grupos as $g) {
+        $id = (int) $g['id'];
+        $ativos = array_values(array_filter($porGrupo[$id] ?? [], fn($c) => (int) $c['ativo'] === 1));
+        $genericos = array_filter($ativos, fn($c) => $c['marca'] === 'Genérica' && (int) $c['lotes'] === 0);
+        $cor = (string) $g['cor'];
+        $motivo = null;
+        if (preg_match('/\s[+|]\s|\+/u', $cor)) $motivo = 'texto_multicor';
+        elseif ($cor === COR_SEM_DEFINICAO || $cor === '' || $cor === 'Padrão' || $cor === 'Padrão / Única') $motivo = 'sem_cor';
+        elseif ($ativos && count($genericos) === count($ativos)) $motivo = 'generica';
+        elseif (!$ativos && (float) $g['saldo_gramas'] != 0.0) $motivo = 'sem_carretel';
+        elseif ((float) $g['saldo_gramas'] < 0) $motivo = 'negativo';
+        if ($motivo === null) continue;
+        $lista[] = [
+            'saldo_id' => $id,
+            'cor' => $cor,
+            'material' => $g['material'],
+            'cor_hex' => $g['cor_hex'],
+            'saldo_gramas' => round((float) $g['saldo_gramas'], 2),
+            'motivo' => $motivo,
+            'filamento_ids' => array_map(fn($c) => (int) $c['id'], $ativos),
+        ];
+    }
+    return $lista;
+}
+
+// Cores reais para onde um fantasma pode ser juntado.
+function destinosDeFantasma(PDO $pdo): array {
+    // Cor real só com saldo negativo continua sendo destino válido
+    $fantasmas = array_column(array_filter(listarFantasmas($pdo), fn($f) => $f['motivo'] !== 'negativo'), 'saldo_id');
+    $grupos = $pdo->query("SELECT id, cor, material, cor_hex, saldo_gramas FROM filamento_saldos WHERE ativo = 1 ORDER BY cor, material")->fetchAll(PDO::FETCH_ASSOC);
+    $r = [];
+    foreach ($grupos as $g) {
+        if (in_array((int) $g['id'], $fantasmas, true)) continue;
+        $r[] = ['saldo_id' => (int) $g['id'], 'cor' => $g['cor'], 'material' => $g['material'], 'cor_hex' => $g['cor_hex'], 'saldo_gramas' => round((float) $g['saldo_gramas'], 2)];
+    }
+    return $r;
+}
+
+// Move o saldo do fantasma para a cor real com dois ajustes (o histórico antigo
+// fica como está), passa os carretéis para o destino, desativa os "Genérica"
+// sem compra e desativa o grupo de origem. O custo médio do destino não muda.
+function juntarFantasma(PDO $pdo, int $deSaldoId, int $paraSaldoId, ?int $usuarioId): void {
+    if ($deSaldoId === $paraSaldoId) throw new Exception('Escolha uma cor diferente para juntar.');
+    $de = saldoFilamentoPorId($pdo, $deSaldoId, true);
+    $para = saldoFilamentoPorId($pdo, $paraSaldoId, true);
+    if (!$de || !$para) throw new Exception('Cor não encontrada.');
+    $nomeDe = "{$de['material']} {$de['cor']}";
+    $nomePara = "{$para['material']} {$para['cor']}";
+    $saldo = round((float) $de['saldo_gramas'], 2);
+    if ($saldo != 0.0) {
+        lancarFilamento($pdo, $deSaldoId, -$saldo, 'ajuste', ['usuario_id' => $usuarioId, 'observacoes' => "Juntado a $nomePara"]);
+        lancarFilamento($pdo, $paraSaldoId, $saldo, 'ajuste', ['usuario_id' => $usuarioId, 'observacoes' => "Juntado de $nomeDe"]);
+    }
+    // "Genérica" sem compra: desativa. Os outros carretéis passam a ser da cor + material do destino.
+    $pdo->prepare("
+        UPDATE filamentos f SET f.ativo = 0, f.estoque_gramas = 0, f.saldo_id = :para
+        WHERE f.saldo_id = :de AND f.marca = 'Genérica'
+          AND NOT EXISTS (SELECT 1 FROM filamento_lotes l WHERE l.filamento_id = f.id)
+    ")->execute(['para' => $paraSaldoId, 'de' => $deSaldoId]);
+    $pdo->prepare("UPDATE filamentos SET saldo_id = :para, cor = :cor, tipo = :mat WHERE saldo_id = :de")
+        ->execute(['para' => $paraSaldoId, 'cor' => $para['cor'], 'mat' => $para['material'], 'de' => $deSaldoId]);
+    $pdo->prepare("UPDATE filamento_saldos SET ativo = 0 WHERE id = :id")->execute(['id' => $deSaldoId]);
+    sincronizarEstoqueFilamentos($pdo, $paraSaldoId);
+}
+
+// Desativa um fantasma com saldo 0. Os carretéis "Genérica" sem compra dele também.
+function desativarFantasma(PDO $pdo, int $saldoId): void {
+    $g = saldoFilamentoPorId($pdo, $saldoId, true);
+    if (!$g) throw new Exception('Cor não encontrada.');
+    if (round((float) $g['saldo_gramas'], 2) != 0.0) {
+        throw new Exception('Ajuste o saldo para 0 ou junte a outra cor antes');
+    }
+    $st = $pdo->prepare("
+        SELECT COUNT(*) FROM filamentos f
+        WHERE f.saldo_id = :g AND f.ativo = 1
+          AND NOT (f.marca = 'Genérica' AND NOT EXISTS (SELECT 1 FROM filamento_lotes l WHERE l.filamento_id = f.id))
+    ");
+    $st->execute(['g' => $saldoId]);
+    if ((int) $st->fetchColumn() > 0) {
+        throw new Exception('Esta cor tem carretel de marca ativo: desative o carretel na lista ou junte a outra cor');
+    }
+    $pdo->prepare("
+        UPDATE filamentos f SET f.ativo = 0, f.estoque_gramas = 0
+        WHERE f.saldo_id = :g AND f.marca = 'Genérica'
+          AND NOT EXISTS (SELECT 1 FROM filamento_lotes l WHERE l.filamento_id = f.id)
+    ")->execute(['g' => $saldoId]);
+    $pdo->prepare("UPDATE filamento_saldos SET ativo = 0 WHERE id = :id")->execute(['id' => $saldoId]);
 }

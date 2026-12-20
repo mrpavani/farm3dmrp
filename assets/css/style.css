@@ -3661,3 +3661,23 @@ td.contato a:hover { color: var(--primary); }
 
 
 
+
+/* Filamentos para decidir (fantasmas: juntar a uma cor real ou desativar) */
+.quadro-fantasmas { margin-bottom: 18px; padding: 14px 18px; border-color: var(--warning-bd); background: var(--warning-bg); }
+.quadro-fantasmas-topo { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 10px; }
+.quadro-fantasmas-topo strong { font-size: 14px; color: var(--warning); }
+.quadro-fantasmas-topo span { font-size: 12.5px; color: var(--text-2); }
+.fantasma-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--warning-bd); }
+.fantasma-linha:first-of-type { border-top: 0; }
+.fantasma-cor { display: flex; align-items: center; gap: 8px; min-width: 180px; flex: 1 1 200px; }
+.fantasma-cor .swatch { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); flex: none; }
+.fantasma-cor small { display: block; font-size: 11.5px; color: var(--text-3); }
+.fantasma-saldo { font-weight: 700; min-width: 80px; }
+.fantasma-saldo.negativo { color: var(--danger); }
+.fantasma-acoes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 280px; justify-content: flex-end; }
+.fantasma-acoes select { height: 34px; min-width: 0; flex: 1 1 160px; max-width: 240px; }
+@media (max-width: 600px) {
+    .fantasma-acoes { justify-content: stretch; }
+    .fantasma-acoes select { max-width: none; flex-basis: 100%; }
+    .fantasma-acoes button { flex: 1 1 auto; }
+}

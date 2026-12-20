@@ -39,6 +39,15 @@ require __DIR__ . '/includes/header.php';
         </div>
     </div>
 
+    <!-- Filamentos para decidir (aparece só quando há algum) -->
+    <section class="card quadro-fantasmas" id="quadroFantasmas" hidden>
+        <div class="quadro-fantasmas-topo">
+            <strong>Filamentos para decidir</strong>
+            <span>Cores que o sistema criou sozinho ou que não têm carretel de marca. Junte cada uma a uma cor real, ou desative.</span>
+        </div>
+        <div id="listaFantasmas"></div>
+    </section>
+
     <!-- Painel de Estoque Consolidado por Cor -->
     <div class="card" id="painelEstoqueCores" style="margin-bottom: 18px; padding: 14px 18px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
