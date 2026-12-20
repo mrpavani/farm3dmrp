@@ -1225,7 +1225,6 @@
         "novo_estoque",
         "ok",
         "pedidos_afetados",
-        "pedidos_afetados[]",
         "produto_id"
     ],
     "POST api/fabrica_pecas.php?acao=remover_cor": [

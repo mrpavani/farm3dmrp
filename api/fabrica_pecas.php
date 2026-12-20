@@ -357,60 +357,11 @@ if ($method === 'POST') {
             $prod = $stmtP->fetch();
             if (!$prod) throw new Exception('Produto não encontrado.');
 
-            // Busca pedidos em aberto demandando esse produto
-            $stmtItens = $pdo->prepare("
-                SELECT pi.id, pi.pedido_id, pi.quantidade, pi.quantidade_produzida, pi.cor_variacao, pi.variacoes_json, p.tipo AS pedido_tipo
-                FROM pedido_itens pi
-                JOIN pedidos p ON p.id = pi.pedido_id
-                WHERE pi.produto_id = :pid AND p.status IN ('aberto', 'em_producao') AND pi.quantidade > pi.quantidade_produzida
-                ORDER BY p.data_entrega_prometida ASC, p.id ASC
-                FOR UPDATE
-            ");
-            $stmtItens->execute(['pid' => $produtoId]);
-            $itensPendentes = $stmtItens->fetchAll();
-
-            $qtdRestante = $qtd;
+            // Decisão do dono (2026-12-20): o que foi impresso vai sempre para o estoque
+            // livre. Nenhum pedido recebe nada sozinho; quem escolhe é o usuário
+            // (Registrar produção no item do pedido, ou Alocar estoque).
+            produzirProdutoPronto($pdo, $produtoId, $qtd, $usuario['id'], "Produção para o estoque via Fila de Impressão");
             $pedidosAfetados = [];
-
-            foreach ($itensPendentes as $item) {
-                if ($qtdRestante <= 0) break;
-                $falta = (int)$item['quantidade'] - (int)$item['quantidade_produzida'];
-                $aplicar = min($falta, $qtdRestante);
-
-                $contextoItem = [
-                    'cor_variacao' => $item['cor_variacao'] ?? null,
-                    'variacoes_json' => $item['variacoes_json'] ?? null,
-                    'pedido_item_id' => (int) $item['id'],
-                ];
-
-                // Produz e consome filamento
-                produzirProdutoPronto($pdo, $produtoId, $aplicar, $usuario['id'], "Produção via Fila de Impressão 3D (Pedido #{$item['pedido_id']})", $contextoItem);
-
-                // Registra em producoes
-                $pdo->prepare("
-                    INSERT INTO producoes (pedido_item_id, data_producao, quantidade, usuario_id, observacoes)
-                    VALUES (:pedido_item_id, :data_producao, :quantidade, :usuario_id, :observacoes)
-                ")->execute([
-                    'pedido_item_id' => $item['id'],
-                    'data_producao' => date('Y-m-d'),
-                    'quantidade' => $aplicar,
-                    'usuario_id' => $usuario['id'],
-                    'observacoes' => "Fila de impressão rápida da fábrica",
-                ]);
-
-                // Atualiza item do pedido
-                $pdo->prepare("UPDATE pedido_itens SET quantidade_produzida = quantidade_produzida + :q WHERE id = :id")
-                    ->execute(['q' => $aplicar, 'id' => $item['id']]);
-
-                recalcularStatusPedido($pdo, (int)$item['pedido_id']);
-                $pedidosAfetados[] = $item['pedido_id'];
-                $qtdRestante -= $aplicar;
-            }
-
-            // Se produziu mais do que a demanda aberta, incrementa o estoque pronto do produto
-            if ($qtdRestante > 0) {
-                produzirProdutoPronto($pdo, $produtoId, $qtdRestante, $usuario['id'], "Produção avulsa / para estoque via Fila de Impressão");
-            }
 
             $stmtNovoEstoque = $pdo->prepare("SELECT estoque FROM produtos WHERE id = :id");
             $stmtNovoEstoque->execute(['id' => $produtoId]);
@@ -420,7 +371,7 @@ if ($method === 'POST') {
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => sprintf('%d un. de "%s" produzida(s) com sucesso!', $qtd, $prod['nome']),
+                'mensagem' => sprintf('%d un. de "%s" produzida(s) e guardada(s) no estoque. Para mandar a um pedido, use Alocar estoque no pedido.', $qtd, $prod['nome']),
                 'produto_id' => $produtoId,
                 'novo_estoque' => $novoEstoque,
                 'pedidos_afetados' => array_unique($pedidosAfetados),
