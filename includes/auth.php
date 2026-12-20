@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/estoque_base.php';
 
 // Sessão com cookie protegido (não acessível por JS, não enviado por outros sites em POST)
 if (session_status() === PHP_SESSION_NONE) {
@@ -42,13 +43,17 @@ function exigirLoginPagina(): array {
         header('Location: login.php?volta=' . urlencode($volta));
         exit;
     }
+    // Trava de versão: o código novo não roda num banco sem a migração (migrate.php fica de fora)
+    if (basename($_SERVER['SCRIPT_NAME'] ?? '') !== 'migrate.php') exigirVersaoBanco(VERSAO_BANCO_EXIGIDA, false);
     return $u;
 }
 
 // Para APIs: sem login, responde 401 em JSON.
-function exigirLoginApi(): array {
+function exigirLoginApi(bool $checarVersao = true): array {
     $u = usuarioLogado();
     if (!$u) jsonError('Sessão expirada. Faça login novamente.', 401);
+    // Trava de versão: responde 503 antes de qualquer leitura ou gravação
+    if ($checarVersao) exigirVersaoBanco(VERSAO_BANCO_EXIGIDA, true);
     return $u;
 }
 

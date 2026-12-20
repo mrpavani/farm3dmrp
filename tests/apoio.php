@@ -47,8 +47,8 @@ function comandosSql(string $sql): array {
 }
 
 // Apaga tudo do banco de teste e recria: estrutura de produção (antes da 018)
-// e depois as migrações 018… até $ateMigracao (0 = nenhuma), um comando por vez.
-function recriaBanco(PDO $pdo, int $ateMigracao = 0): void {
+// e depois as migrações 018… até $ateMigracao (padrão: todas; 0 = nenhuma), um comando por vez.
+function recriaBanco(PDO $pdo, int $ateMigracao = 999): void {
     $nome = (string) $pdo->query('SELECT DATABASE()')->fetchColumn();
     if (!preg_match('/_teste$/', $nome)) throw new RuntimeException('Recuso rodar testes fora de um banco _teste');
 
@@ -293,4 +293,26 @@ function confereContrato(string $rota, mixed $json): array {
     $contrato = is_file($arq) ? json_decode((string) file_get_contents($arq), true) : [];
     if (!isset($contrato[$rota])) return ["(rota $rota não está no contrato)"];
     return array_values(array_diff($contrato[$rota], chavesDe($json)));
+}
+
+// Roda um arquivo SQL (migração ou desfazer) no banco de teste, um comando por vez.
+function aplicarSql(PDO $pdo, string $arquivo): void {
+    $nome = (string) $pdo->query('SELECT DATABASE()')->fetchColumn();
+    if (!preg_match('/_teste$/', $nome)) throw new RuntimeException('Recuso rodar testes fora de um banco _teste');
+    foreach (comandosSql((string) file_get_contents($arquivo)) as $cmd) {
+        try {
+            $pdo->exec($cmd);
+        } catch (PDOException $e) {
+            throw new RuntimeException(basename($arquivo) . ': ' . $e->getMessage() . "\nComando: " . substr($cmd, 0, 300));
+        }
+    }
+}
+
+// Colunas de todas as tabelas, sem as views (para comparar o esquema antes e depois).
+// As views ficam de fora porque o MySQL muda a descrição delas quando a tabela base muda.
+function esquemaDoBanco(PDO $pdo): array {
+    return $pdo->query("SELECT CONCAT(TABLE_NAME, '.', COLUMN_NAME, ' ', COLUMN_TYPE, ' ', IS_NULLABLE, ' ', COALESCE(COLUMN_DEFAULT, 'NULL'))
+        FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME IN (SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE')
+        ORDER BY TABLE_NAME, COLUMN_NAME")->fetchAll(PDO::FETCH_COLUMN);
 }
