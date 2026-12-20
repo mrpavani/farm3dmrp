@@ -96,6 +96,54 @@ caso('desfazer devolve o saldo como estava e volta ao esquema anterior', functio
     igual(5, (int) $pdo->query('SELECT COUNT(*) FROM filamento_saldos')->fetchColumn());
 });
 
+caso('cor vazia e "Padrão" viram o grupo "Sem cor definida", como no código', function () use ($pdo) {
+    cenario017($pdo);
+    inserir($pdo, 'filamentos', ['nome' => 'PLA sem cor', 'marca' => 'Voolt', 'tipo' => 'PLA', 'cor' => '', 'estoque_gramas' => 30]);
+    aplicarSql($pdo, M018);
+    igual(null, grupo($pdo, 'Padrão', 'PLA'));
+    $g = grupo($pdo, 'Sem cor definida', 'PLA');
+    verdadeiro($g !== null, 'Falta o grupo Sem cor definida');
+    igual('30.00', $g['saldo_gramas']);
+    igual(2, (int) $pdo->query("SELECT COUNT(*) FROM filamentos WHERE saldo_id = {$g['id']}")->fetchColumn(), 'Os dois carretéis no mesmo grupo');
+});
+
+caso('018 parada no meio: rodar de novo completa a carga', function () use ($pdo) {
+    cenario017($pdo);
+    aplicarSql($pdo, M018);
+    // Simula parada depois de criar os grupos: sem custo, sem saldo inicial, estoque antigo, sem marca de fim
+    $pdo->exec("DELETE FROM configuracoes WHERE chave = 'carga_018'");
+    $pdo->exec("DELETE FROM filamento_movimentacoes WHERE observacoes = 'Saldo inicial (migração 018)'");
+    $pdo->exec('UPDATE filamento_saldos SET custo_medio_g = 0, custo_estimado = 0');
+    $pdo->exec('UPDATE filamentos f JOIN migracao_018_antes a ON a.filamento_id = f.id SET f.estoque_gramas = a.estoque_gramas');
+    aplicarSql($pdo, M018);
+    igual('0.09000', grupo($pdo, 'Branco', 'PLA')['custo_medio_g']);
+    igual(5, (int) $pdo->query("SELECT COUNT(*) FROM filamento_movimentacoes WHERE observacoes = 'Saldo inicial (migração 018)'")->fetchColumn());
+    igual('0.00', (string) $pdo->query("SELECT estoque_gramas FROM filamentos WHERE nome = 'PLA Branco B'")->fetchColumn());
+    igual([], array_keys(conferir($pdo, C018)['vazias_com_linhas']));
+});
+
+caso('desfazer depois de uso: cor com lançamento fica com o estoque atual; carretel juntado volta à cor de antes', function () use ($pdo) {
+    $id = cenario017($pdo);
+    $semCor = inserir($pdo, 'filamentos', ['nome' => 'PLA sem cor', 'marca' => 'Voolt', 'tipo' => 'PLA', 'cor' => '', 'estoque_gramas' => 30]);
+    aplicarSql($pdo, M018);
+    usarCodigoDoFarm();
+    require_once __DIR__ . '/../includes/filamento.php';
+    $gAzul = grupo($pdo, 'Azul', 'PLA');
+    ajustarFilamento($pdo, (int) $gAzul['id'], 650, null, 'balança');
+    $gPadrao = grupo($pdo, 'Sem cor definida', 'PLA');
+    $gBranco = grupo($pdo, 'Branco', 'PLA');
+    juntarFantasma($pdo, (int) $gPadrao['id'], (int) $gBranco['id'], null);
+    igual('Branco', (string) $pdo->query("SELECT cor FROM filamentos WHERE id = $semCor")->fetchColumn(), 'Carretel de marca passa para o destino');
+    igual(0, (int) $pdo->query("SELECT ativo FROM filamentos WHERE id = {$id['generico']}")->fetchColumn(), 'Genérica sem compra é desativada');
+    aplicarSql($pdo, D018);
+    $e = $pdo->query('SELECT id, estoque_gramas FROM filamentos')->fetchAll(PDO::FETCH_KEY_PAIR);
+    igual('650.00', $e[$id['azul']], 'Azul teve ajuste: fica o atual');
+    igual('700.00', $e[$id['branco_petg']], 'PETG sem lançamento: volta ao de antes');
+    $gen = $pdo->query("SELECT cor, tipo, ativo FROM filamentos WHERE id = {$id['generico']}")->fetch();
+    igual(['Padrão', 'PLA', 1], [$gen['cor'], $gen['tipo'], (int) $gen['ativo']], 'Genérica volta ativa');
+    igual('', (string) $pdo->query("SELECT cor FROM filamentos WHERE id = $semCor")->fetchColumn(), 'Carretel de marca volta à cor de antes');
+});
+
 caso('API de filamentos responde 503 com versao_banco 17', function () use ($pdo) {
     recriaBanco($pdo);
     $srv = servidorDeTeste($pdo);

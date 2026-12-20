@@ -122,4 +122,21 @@ caso('sem campos de conjunto, peso_gramas continua sendo por unidade', function 
     igual(200, $r['tempo_producao_segundos']);
 });
 
+caso('pedido antigo (peso do conjunto no pedido) conta o peso atual da peça', function () use ($pdo, $placa, $base, $paraf) {
+    // Gravado antes da 019: o JSON do pedido tinha o peso do conjunto (12 g para os 4 parafusos)
+    $pedidoId = criaPedido($pdo, ['itens' => [[
+        'produto_id' => $placa, 'quantidade' => 1,
+        'variacoes_json' => json_encode(['tipo' => 'composto', 'pecas' => [
+            ['peca_id' => $base, 'peca_nome' => 'Base', 'peso_gramas' => 20, 'quantidade' => 1, 'cor' => 'Branco'],
+            ['peca_id' => $paraf, 'peca_nome' => 'Parafuso', 'peso_gramas' => 12, 'quantidade' => 4, 'cor' => 'Vermelho'],
+        ]]),
+    ]]]);
+    $porUnidade = (float) $pdo->query("SELECT peso_gramas FROM produto_pecas_cores WHERE peca_id = $paraf")->fetchColumn();
+    $pedido = ['itens' => $pdo->query("SELECT * FROM pedido_itens WHERE pedido_id = $pedidoId")->fetchAll()];
+    enriquecerPedidoComConsumo($pdo, $pedido);
+    $cores = array_column($pedido['itens'][0]['consumo_cores'], 'gramas', 'cor');
+    igual(round($porUnidade * 4, 2), (float) $cores['Vermelho'], 'Vermelho = peso atual de cada × 4');
+    igual(20.0, (float) $cores['Branco']);
+});
+
 fim();

@@ -132,4 +132,25 @@ caso('rotas: listar, juntar e desativar pela API', function () use ($pdo) {
     semFalhas($pdo);
 });
 
+caso('juntar recusa cor real como origem e fantasma como destino', function () use ($pdo) {
+    recriaBanco($pdo);
+    $f = inserir($pdo, 'filamentos', ['nome' => 'PLA Branco', 'marca' => 'Voolt', 'tipo' => 'PLA', 'cor' => 'Branco', 'estoque_gramas' => 0]);
+    registrarCompraFilamento($pdo, ['filamento_id' => $f, 'quantidade_rolos' => 1, 'peso_rolo_gramas' => 1000, 'preco_total' => 90]);
+    $f2 = inserir($pdo, 'filamentos', ['nome' => 'PETG Branco', 'marca' => 'Voolt', 'tipo' => 'PETG', 'cor' => 'Branco', 'estoque_gramas' => 0]);
+    registrarCompraFilamento($pdo, ['filamento_id' => $f2, 'quantidade_rolos' => 1, 'peso_rolo_gramas' => 1000, 'preco_total' => 90]);
+    baixarFilamento($pdo, [['cor' => 'Lilás', 'material' => null, 'gramas' => 7]], []);
+    $pla = grupoId($pdo, 'Branco', 'PLA');
+    $petg = grupoId($pdo, 'Branco', 'PETG');
+    $lilas = grupoId($pdo, 'Lilás', 'PLA');
+    $erro = null;
+    try { juntarFantasma($pdo, $petg, $pla, null); } catch (Exception $e) { $erro = $e->getMessage(); }
+    igual('Esta cor não está na lista de filamentos para decidir.', $erro);
+    igual('PETG', (string) $pdo->query("SELECT tipo FROM filamentos WHERE id = $f2")->fetchColumn(), 'Carretel não mudou');
+    $erro = null;
+    try { juntarFantasma($pdo, $pla, $lilas, null); } catch (Exception $e) { $erro = $e->getMessage(); }
+    igual('Esta cor não está na lista de filamentos para decidir.', $erro);
+    juntarFantasma($pdo, $lilas, $pla, null);
+    igual(0, (int) linhaSaldo($pdo, $lilas)['ativo']);
+});
+
 fim();

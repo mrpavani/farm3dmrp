@@ -287,7 +287,7 @@ require __DIR__ . '/includes/header.php';
             <div class="modal-cabecalho">
                 <div>
                     <h2 id="ajusteTituloModal">Ajuste de Estoque / Balança</h2>
-                    <p class="modal-sub" id="ajusteSubModal">Conferência física do peso dos carretéis.</p>
+                    <p class="modal-sub" id="ajusteSubModal">Pese todos os rolos desta cor e material, de todas as marcas, e digite o total.</p>
                 </div>
                 <button type="button" class="btn-icone" data-fechar-modal aria-label="Fechar">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>

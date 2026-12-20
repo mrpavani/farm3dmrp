@@ -389,6 +389,8 @@ function abrirAjusteBalanca(filId) {
     if (!f) return;
     $('ajusteFilamentoId').value = f.id;
     $('ajusteTituloModal').textContent = `Ajuste / Balança: ${f.cor} (${f.tipo})`;
+    // O ajuste acerta o saldo da cor + material inteiro (todas as marcas)
+    if ($('ajusteSubModal')) $('ajusteSubModal').textContent = `Pese todos os rolos de ${f.tipo} ${f.cor}, de todas as marcas, e digite o total. O saldo da cor inteira passa a ser esse número.`;
     $('ajusteSaldoAtualTexto').textContent = `${Number(f.estoque_gramas).toLocaleString('pt-BR')} g`;
     $('ajusteNovoSaldo').value = Math.round(Number(f.estoque_gramas));
     atualizarDiferencaAjuste(Number(f.estoque_gramas));

@@ -483,6 +483,27 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
     $coresFuturoPedido = [];
 
     static $cacheConsumo = [];
+    // Peso por unidade atual da peça (e da cor da peça). O peso gravado no
+    // variacoes_json de pedidos antigos era do conjunto (antes da migração 019).
+    static $pesoPecaAtual = [];
+    $pesoDaPeca = function (int $pecaId, string $cor) use ($pdo, &$pesoPecaAtual): ?float {
+        if ($pecaId <= 0) return null;
+        if (!isset($pesoPecaAtual[$pecaId])) {
+            $st = $pdo->prepare('SELECT peso_gramas FROM produto_pecas WHERE id = :id');
+            $st->execute(['id' => $pecaId]);
+            $p = $st->fetchColumn();
+            $cores = [];
+            if ($p !== false) {
+                $sc = $pdo->prepare('SELECT cor, peso_gramas FROM produto_pecas_cores WHERE peca_id = :id AND peso_gramas IS NOT NULL');
+                $sc->execute(['id' => $pecaId]);
+                foreach ($sc->fetchAll() as $c) $cores[mb_strtolower(trim((string) $c['cor']))] = (float) $c['peso_gramas'];
+            }
+            $pesoPecaAtual[$pecaId] = $p === false ? false : ['peso' => (float) $p, 'cores' => $cores];
+        }
+        $info = $pesoPecaAtual[$pecaId];
+        if ($info === false) return null;
+        return $info['cores'][mb_strtolower(trim($cor))] ?? $info['peso'];
+    };
 
     foreach ($itens as &$it) {
         $pid = (int) $it['produto_id'];
@@ -525,7 +546,9 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
         if ($varData && !empty($varData['pecas']) && is_array($varData['pecas'])) {
             foreach ($varData['pecas'] as $vp) {
                 $cNome = !empty($vp['cor']) ? trim((string)$vp['cor']) : 'Padrão / Única';
-                $gPeca = (float)($vp['peso_gramas'] ?? 0) * max(1, (int)($vp['quantidade'] ?? 1));
+                $pesoAtual = $pesoDaPeca((int) ($vp['peca_id'] ?? 0), $cNome);
+                // Peça que não existe mais: usa o peso gravado no pedido
+                $gPeca = ($pesoAtual ?? (float)($vp['peso_gramas'] ?? 0)) * max(1, (int)($vp['quantidade'] ?? 1));
                 if ($gPeca > 0) {
                     $coresConsumoUsadas[$cNome] = ($coresConsumoUsadas[$cNome] ?? 0.0) + $gPeca;
                 }

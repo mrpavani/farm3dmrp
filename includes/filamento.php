@@ -385,6 +385,10 @@ function juntarFantasma(PDO $pdo, int $deSaldoId, int $paraSaldoId, ?int $usuari
     $de = saldoFilamentoPorId($pdo, $deSaldoId, true);
     $para = saldoFilamentoPorId($pdo, $paraSaldoId, true);
     if (!$de || !$para) throw new Exception('Cor não encontrada.');
+    // Só junta o que está na lista "Filamentos para decidir" (cor real negativa se ajusta na balança)
+    $podeJuntar = array_column(array_filter(listarFantasmas($pdo), fn($x) => $x['motivo'] !== 'negativo'), 'saldo_id');
+    if (!in_array($deSaldoId, $podeJuntar, true)) throw new Exception('Esta cor não está na lista de filamentos para decidir.');
+    if (!in_array($paraSaldoId, array_column(destinosDeFantasma($pdo), 'saldo_id'), true)) throw new Exception('Escolha uma cor real como destino.');
     $nomeDe = "{$de['material']} {$de['cor']}";
     $nomePara = "{$para['material']} {$para['cor']}";
     $saldo = round((float) $de['saldo_gramas'], 2);
@@ -392,6 +396,11 @@ function juntarFantasma(PDO $pdo, int $deSaldoId, int $paraSaldoId, ?int $usuari
         lancarFilamento($pdo, $deSaldoId, -$saldo, 'ajuste', ['usuario_id' => $usuarioId, 'observacoes' => "Juntado a $nomePara"]);
         lancarFilamento($pdo, $paraSaldoId, $saldo, 'ajuste', ['usuario_id' => $usuarioId, 'observacoes' => "Juntado de $nomeDe"]);
     }
+    // Guarda cor, material e situação de cada carretel antes de mudar (o desfazer da 018 devolve)
+    $pdo->prepare("
+        INSERT INTO filamento_juntados (filamento_id, cor_antes, tipo_antes, ativo_antes, de_saldo_id, para_saldo_id)
+        SELECT id, cor, tipo, ativo, :de, :para FROM filamentos WHERE saldo_id = :de2
+    ")->execute(['de' => $deSaldoId, 'para' => $paraSaldoId, 'de2' => $deSaldoId]);
     // "Genérica" sem compra: desativa. Os outros carretéis passam a ser da cor + material do destino.
     $pdo->prepare("
         UPDATE filamentos f SET f.ativo = 0, f.estoque_gramas = 0, f.saldo_id = :para
