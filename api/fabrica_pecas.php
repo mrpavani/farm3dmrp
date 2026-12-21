@@ -45,6 +45,28 @@ function buscarCor(PDO $pdo, int $corId): ?array {
     return $r ?: null;
 }
 
+// Variante da peça para as rotas da Fábrica: a da cor escolhida (cor_id); sem cor,
+// a única cor da peça; senão "Sem cor definida".
+function varianteDaPecaParaRota(PDO $pdo, int $pecaId, int $corId): int {
+    $st = $pdo->prepare('SELECT produto_id FROM produto_pecas WHERE id = :id');
+    $st->execute(['id' => $pecaId]);
+    $produtoId = (int) $st->fetchColumn();
+    if ($corId > 0) {
+        $c = $pdo->prepare('SELECT cor FROM produto_pecas_cores WHERE id = :id AND peca_id = :p');
+        $c->execute(['id' => $corId, 'p' => $pecaId]);
+        $cor = corDeEstoque((string) $c->fetchColumn());
+        if ($cor !== '') {
+            $v = varianteDe($pdo, $produtoId, $pecaId, $cor);
+            if ($v && $v['ativo']) return $v['id'];
+        }
+    }
+    $ativas = $pdo->prepare("SELECT id FROM estoque_variantes WHERE peca_id = :p AND cor <> '' AND ativo = 1");
+    $ativas->execute(['p' => $pecaId]);
+    $ids = $ativas->fetchAll(PDO::FETCH_COLUMN);
+    if (count($ids) === 1) return (int) $ids[0];
+    return varianteDe($pdo, $produtoId, $pecaId, '', true)['id'];
+}
+
 // ------------------------------------------------------------
 // POST — ações da bancada da fábrica.
 // O saldo de estoque pertence à PEÇA (produto_pecas.estoque).
@@ -74,42 +96,11 @@ if ($method === 'POST') {
             $peca = buscarPecaCompleta($pdo, $pecaId);
             if (!$peca) throw new Exception('Peça não encontrada.');
 
-            $novoSaldo = (int) $peca['peca_estoque'] + $qtd;
-            $pdo->prepare("UPDATE produto_pecas SET estoque = :e WHERE id = :id")
-                ->execute(['e' => $novoSaldo, 'id' => $pecaId]);
-
-            // Se ainda existirem registros em produto_pecas_cores, atualiza também para manter compatibilidade
-            $pdo->prepare("UPDATE produto_pecas_cores SET estoque = :e WHERE peca_id = :id")
-                ->execute(['e' => $novoSaldo, 'id' => $pecaId]);
-
-            registrarMovimento($pdo, 'peca_produzida', [
-                'produto_id'   => (int) $peca['produto_id'],
-                'peca_id'      => $pecaId,
-                'quantidade'   => $qtd,
-                'saldo_depois' => $novoSaldo,
-                'usuario_id'   => $usuario['id'],
-                'observacoes'  => "Impressão de {$qtd} un. da peça {$peca['peca_nome']}",
-            ]);
-
-            // Baixa de filamento pela cor + material exatos (nunca cria carretel; negativo avisa).
-            // Peça com peso por cor: cada cor pelo seu peso. Sem peso por cor: o peso da peça na primeira cor.
-            $coresComPeso = array_filter($peca['cores'] ?? [], fn($c) => $c['peso_gramas'] !== null && (float)$c['peso_gramas'] > 0);
-            $consumo = [];
-            if ($coresComPeso) {
-                foreach ($coresComPeso as $c) {
-                    $consumo[] = ['cor' => (string) $c['cor'], 'material' => $c['material'] ?? null, 'gramas' => round((float) $c['peso_gramas'] * $qtd, 2)];
-                }
-            } elseif ($peca['peca_peso'] !== null && (float)$peca['peca_peso'] > 0) {
-                $pesoUn = (float)$peca['peca_peso']; // por unidade (migração 019)
-                $primeira = $peca['cores'][0] ?? null;
-                $consumo[] = ['cor' => (string) ($primeira['cor'] ?? ''), 'material' => $primeira['material'] ?? null, 'gramas' => round($pesoUn * $qtd, 2)];
-            }
-            $baixa = $consumo ? baixarFilamento($pdo, $consumo, [
-                'peca_id' => $pecaId,
-                'produto_id' => (int) $peca['produto_id'],
-                'usuario_id' => $usuario['id'],
-                'observacoes' => "Impressão de {$qtd} un. da peça {$peca['peca_nome']}",
-            ]) : ['baixas' => [], 'custo_total' => 0.0, 'aviso' => null];
+            // Onda 1: a impressão entra no livre da variante (peça + cor) e baixa o filamento pela composição.
+            $variante = varianteDaPecaParaRota($pdo, $pecaId, $corId);
+            $imp = registrarImpressaoPeca($pdo, $variante, $qtd, $usuario['id'], 'fabrica');
+            $baixa = ['baixas' => $imp['filamento_baixas'], 'aviso' => $imp['filamento_aviso'], 'custo_total' => 0.0];
+            $novoSaldo = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . (int) $pecaId)->fetchColumn();
             $totalBaixado = array_sum(array_column($baixa['baixas'], 'gramas'));
 
             $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
@@ -161,25 +152,17 @@ if ($method === 'POST') {
                 ? max(0, $saldoAntes + (int) $b['delta'])
                 : max(0, (int) $b['estoque']);
 
-            $pdo->prepare("UPDATE produto_pecas SET estoque = :e WHERE id = :id")
-                ->execute(['e' => $novoSaldo, 'id' => $pecaId]);
-
-            $pdo->prepare("UPDATE produto_pecas_cores SET estoque = :e WHERE peca_id = :id")
-                ->execute(['e' => $novoSaldo, 'id' => $pecaId]);
-
+            // Onda 1: o ajuste vai pelo livro, no livre da variante; reservas não mudam.
             $motivo = trim($b['motivo'] ?? '');
+            $variante = varianteDaPecaParaRota($pdo, $pecaId, $corId);
+            $livreAntes = saldo($pdo, $variante, 'livre');
+            $novoLivre = $livreAntes + ($novoSaldo - $saldoAntes);
+            if ($novoLivre < 0) throw new Exception('Parte deste saldo está reservada para pedidos: o novo saldo não pode ficar abaixo do reservado.');
             $obs = $motivo !== ''
                 ? "Inventário da peça \"{$peca['peca_nome']}\" ({$saldoAntes} → {$novoSaldo}): {$motivo}"
-                : "Ajuste manual de saldo da peça {$peca['peca_nome']}, de {$saldoAntes} para {$novoSaldo}.";
-
-            registrarMovimento($pdo, 'peca_ajuste', [
-                'produto_id'   => (int) $peca['produto_id'],
-                'peca_id'      => $pecaId,
-                'quantidade'   => $novoSaldo - $saldoAntes,
-                'saldo_depois' => $novoSaldo,
-                'usuario_id'   => $usuario['id'],
-                'observacoes'  => $obs,
-            ]);
+                : '';
+            ajustarSaldoLivre($pdo, $variante, $novoLivre, $obs, $usuario['id']);
+            $novoSaldo = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . (int) $pecaId)->fetchColumn();
 
             $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
             $pdo->commit();

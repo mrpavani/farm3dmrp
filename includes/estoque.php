@@ -22,6 +22,7 @@
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/filamento.php';
 require_once __DIR__ . '/receitas.php';
+require_once __DIR__ . '/producao.php';
 
 // Grava uma linha no livro de movimentos. Ver migracao_008_movimentos.sql.
 // peca_id aqui é sempre o id da PEÇA (produto_pecas), não da variante de
@@ -139,165 +140,64 @@ function capacidadeMontagemGeral(PDO $pdo, int $produtoId, bool $lock = false): 
 
 // Monta $qtd unidades: baixa as peças da ficha técnica direto do estoque da peça
 // e soma no produto pronto. Lança Exception nomeando o gargalo se não houver peças suficientes.
+// Casca (onda 1): monta pela receita da cor (ou qualquer cor, sem receita) para o livre.
+// Devolve o total antigo do produto (produtos.estoque).
 function montarProduto(PDO $pdo, int $produtoId, int $qtd, ?int $usuarioId, ?string $obs = null, array $contexto = []): int {
-    if ($qtd <= 0) throw new Exception('A quantidade a montar deve ser no mínimo 1.');
-
-    $info = capacidadeMontagem($pdo, $produtoId, true);
-    if (!$info['tem_ficha']) {
-        throw new Exception('Este produto não tem peças cadastradas na ficha técnica, então não dá para montar.');
-    }
-    if ($info['capacidade'] < $qtd) {
-        $faltas = [];
-        foreach ($info['pecas'] as $p) {
-            $necessario = max(1, (int) $p['quantidade']) * $qtd;
-            $falta = $necessario - (int) ($p['estoque'] ?? 0);
-            if ($falta > 0) $faltas[] = rotuloPeca($p) . ": faltam $falta";
-        }
-        throw new Exception(sprintf(
-            'Dá para montar no máximo %d de %d. %s',
-            $info['capacidade'], $qtd, implode('; ', $faltas)
-        ));
-    }
-
-    $baixa = $pdo->prepare("UPDATE produto_pecas SET estoque = estoque - :consumo WHERE id = :id");
-    foreach ($info['pecas'] as $p) {
-        $consumo = max(1, (int) $p['quantidade']) * $qtd;
-        $saldoAntes = (int) ($p['estoque'] ?? 0);
-        $saldoDepois = $saldoAntes - $consumo;
-        $baixa->execute(['consumo' => $consumo, 'id' => (int) $p['id']]);
-
-        registrarMovimento($pdo, 'peca_consumida', [
-            'produto_id'   => $produtoId,
-            'peca_id'      => (int) $p['id'],
-            'quantidade'   => -$consumo,
-            'saldo_depois' => $saldoDepois,
-            'usuario_id'   => $usuarioId,
-            'observacoes'  => ($obs ?? "Montagem de $qtd un."),
-        ]);
-    }
-
-    $pdo->prepare("UPDATE produtos SET estoque = estoque + :q WHERE id = :id")
-        ->execute(['q' => $qtd, 'id' => $produtoId]);
-
-    $novoEstoque = (int) $pdo->query("SELECT estoque FROM produtos WHERE id = " . (int) $produtoId)->fetchColumn();
-
-    $obsMontado = $obs;
-    if (!empty($contexto['cor_variacao'])) {
-        $obsMontado = ($obsMontado ? "$obsMontado · " : '') . "Variação: " . $contexto['cor_variacao'];
-    }
-
-    registrarMovimento($pdo, 'produto_montado', [
-        'produto_id'   => $produtoId,
-        'quantidade'   => $qtd,
-        'saldo_depois' => $novoEstoque,
-        'usuario_id'   => $usuarioId,
-        'observacoes'  => $obsMontado,
-    ]);
-
-    return $novoEstoque;
+    montar($pdo, varianteParaCasca($pdo, $produtoId, $contexto), $qtd, null, $usuarioId);
+    return totalAntigoDoProduto($pdo, $produtoId);
 }
-
 // Gera $qtd de produto pronto. Se o produto tem ficha técnica, monta a partir
 // das peças; se não tem (produto simples, impresso inteiro), entra direto no
 // estoque e consome filamento de todas as cores cadastradas em produto_cores.
+// Casca (onda 1): produz (monta ou imprime o simples) para o livre, com baixa de filamento.
 function produzirProdutoPronto(PDO $pdo, int $produtoId, int $qtd, ?int $usuarioId, ?string $obs = null, array $contexto = []): int {
     if ($qtd <= 0) throw new Exception('A quantidade deve ser no mínimo 1.');
-
-    $corEscolhida = trim((string)($contexto['cor_variacao'] ?? ''));
-    $variacoesJson = $contexto['variacoes_json'] ?? null;
-    $varData = is_string($variacoesJson) ? json_decode($variacoesJson, true) : (is_array($variacoesJson) ? $variacoesJson : null);
-
-    $info = capacidadeMontagem($pdo, $produtoId, true);
-    if ($info['tem_ficha']) {
-        return montarProduto($pdo, $produtoId, $qtd, $usuarioId, $obs, $contexto);
-    }
-
-    $stmtP = $pdo->prepare("SELECT nome, peso_gramas FROM produtos WHERE id = :id");
-    $stmtP->execute(['id' => $produtoId]);
-    $prodSimples = $stmtP->fetch();
-
-    $pdo->prepare("UPDATE produtos SET estoque = estoque + :q WHERE id = :id")
-        ->execute(['q' => $qtd, 'id' => $produtoId]);
-    $novoEstoque = (int) $pdo->query("SELECT estoque FROM produtos WHERE id = " . (int) $produtoId)->fetchColumn();
-
-    $obsRegistro = $obs ?? 'Produto simples, sem ficha técnica de peças.';
-    if ($corEscolhida !== '') {
-        $obsRegistro .= " · Cor: $corEscolhida";
-    }
-
-    registrarMovimento($pdo, 'produto_montado', [
-        'produto_id'   => $produtoId,
-        'quantidade'   => $qtd,
-        'saldo_depois' => $novoEstoque,
-        'usuario_id'   => $usuarioId,
-        'observacoes'  => $obsRegistro,
-    ]);
-
-    // Baixa de filamento (sempre pela cor + material exatos; nunca cria carretel):
-    // - multicor (mais de uma cor em produto_cores): cada cor do cadastro, pelo peso dela (DEF-03);
-    // - uma cor: a cor escolhida no pedido, ou a do cadastro;
-    // - sem cor nenhuma: o grupo "Sem cor definida", que aparece para o dono decidir.
-    $stmtCores = $pdo->prepare("SELECT cor, material, peso_gramas FROM produto_cores WHERE produto_id = :id AND peso_gramas > 0 ORDER BY id");
-    $stmtCores->execute(['id' => $produtoId]);
-    $coresProd = $stmtCores->fetchAll();
-    $nome = $prodSimples['nome'] ?? "Produto #$produtoId";
-    $consumo = [];
-    if (count($coresProd) > 1) {
-        foreach ($coresProd as $cp) {
-            $consumo[] = ['cor' => (string) $cp['cor'], 'material' => $cp['material'], 'gramas' => round((float) $cp['peso_gramas'] * $qtd, 2)];
-        }
-    } else {
-        $cad = $coresProd[0] ?? null;
-        // Mesmo peso que calcularConsumoProduto usa: o da cor cadastrada, senão o do produto
-        $peso = (float) ($cad['peso_gramas'] ?? 0) > 0 ? (float) $cad['peso_gramas'] : (float) ($prodSimples['peso_gramas'] ?? 0);
-        $ehUmaCor = $corEscolhida !== '' && !preg_match('/\s[+|]\s/u', $corEscolhida);
-        $corUnica = $ehUmaCor ? $corEscolhida : (string) ($cad['cor'] ?? '');
-        $material = ($cad && mb_strtolower(trim((string) $cad['cor'])) === mb_strtolower(trim($corUnica))) ? $cad['material'] : null;
-        if ($peso > 0) $consumo[] = ['cor' => $corUnica, 'material' => $material, 'gramas' => round($peso * $qtd, 2)];
-    }
-    if ($consumo) {
-        baixarFilamento($pdo, $consumo, [
-            'produto_id' => $produtoId,
-            'pedido_item_id' => $contexto['pedido_item_id'] ?? null,
-            'usuario_id' => $usuarioId,
-            'observacoes' => "Produção de {$qtd} un. do produto {$nome}",
-        ]);
-    }
-
-
-    return $novoEstoque;
+    produzirVariante($pdo, varianteParaCasca($pdo, $produtoId, $contexto), $qtd, null, $usuarioId, $obs ?? 'Produção para o estoque', $contexto['cor_variacao'] ?? null);
+    return totalAntigoDoProduto($pdo, $produtoId);
 }
-
 // Consome $qtd do estoque de produto pronto para atender um item de pedido.
 // Lança Exception se não houver saldo. Retorna o novo saldo.
+// Casca (onda 1): tira $qtd do livre do produto. Com item, vai para a reserva dele
+// (quem chama soma quantidade_produzida); sem item, sai do estoque.
 function consumirProdutoPronto(PDO $pdo, int $produtoId, int $qtd, ?int $usuarioId, ?int $pedidoItemId = null): int {
-    $stmt = $pdo->prepare("SELECT nome, estoque FROM produtos WHERE id = :id FOR UPDATE");
-    $stmt->execute(['id' => $produtoId]);
-    $produto = $stmt->fetch();
-    if (!$produto) throw new Exception('Produto não encontrado.');
-
-    $disponivel = (int) $produto['estoque'];
-    if ($disponivel < $qtd) {
-        throw new Exception(sprintf(
-            'Estoque pronto insuficiente de "%s": há %d, precisa de %d.',
-            $produto['nome'], $disponivel, $qtd
-        ));
+    $contexto = [];
+    if ($pedidoItemId) {
+        $st = $pdo->prepare('SELECT produto_variante_id, cor_variacao FROM pedido_itens WHERE id = :id');
+        $st->execute(['id' => $pedidoItemId]);
+        $contexto = ($st->fetch(PDO::FETCH_ASSOC) ?: []) + ['pedido_item_id' => $pedidoItemId];
     }
-
-    $pdo->prepare("UPDATE produtos SET estoque = estoque - :q WHERE id = :id")
-        ->execute(['q' => $qtd, 'id' => $produtoId]);
-
-    registrarMovimento($pdo, 'pedido_atendido', [
-        'produto_id'     => $produtoId,
-        'pedido_item_id' => $pedidoItemId,
-        'quantidade'     => -$qtd,
-        'saldo_depois'   => $disponivel - $qtd,
-        'usuario_id'     => $usuarioId,
-    ]);
-
-    return $disponivel - $qtd;
+    $variante = varianteParaCasca($pdo, $produtoId, $contexto);
+    $disponivel = saldo($pdo, $variante, 'livre');
+    if ($disponivel < $qtd) {
+        $nome = $pdo->prepare('SELECT nome FROM produtos WHERE id = :id');
+        $nome->execute(['id' => $produtoId]);
+        throw new Exception(sprintf('Estoque pronto insuficiente de "%s": há %d, precisa de %d.', (string) $nome->fetchColumn(), $disponivel, $qtd));
+    }
+    moverSaldo($pdo, $variante, ['livre', ''], $pedidoItemId ? ['reservado_pedido', (string) $pedidoItemId] : null, $qtd,
+        $pedidoItemId ? 'reserva' : 'ajuste', ['pedido_item_id' => $pedidoItemId, 'usuario_id' => $usuarioId]);
+    return saldo($pdo, $variante, 'livre');
 }
 
+// Variante do produto para as cascas: a do item, a da cor informada, ou "Sem cor definida".
+function varianteParaCasca(PDO $pdo, int $produtoId, array $contexto): int {
+    $vid = (int) ($contexto['produto_variante_id'] ?? 0);
+    try {
+        return resolverVarianteDoItem($pdo, $produtoId, $vid ?: null, $contexto['cor_variacao'] ?? null);
+    } catch (Exception $e) {
+        // Sem cor informada: um produto de uma cor só usa essa cor; senão, "Sem cor definida"
+        $st = $pdo->prepare("SELECT id FROM estoque_variantes WHERE produto_id = :p AND peca_id = 0 AND cor <> '' AND ativo = 1");
+        $st->execute(['p' => $produtoId]);
+        $ids = $st->fetchAll(PDO::FETCH_COLUMN);
+        if (count($ids) === 1) return (int) $ids[0];
+        return varianteDe($pdo, $produtoId, 0, '', true)['id'];
+    }
+}
+
+function totalAntigoDoProduto(PDO $pdo, int $produtoId): int {
+    $st = $pdo->prepare('SELECT estoque FROM produtos WHERE id = :id');
+    $st->execute(['id' => $produtoId]);
+    return (int) $st->fetchColumn();
+}
 // ============================================================
 // Funções de Tempo (HH:mm:ss) e Consumo de Filamento (g)
 // ============================================================
