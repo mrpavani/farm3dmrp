@@ -21,6 +21,7 @@
 // ============================================================
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/filamento.php';
+require_once __DIR__ . '/receitas.php';
 
 // Grava uma linha no livro de movimentos. Ver migracao_008_movimentos.sql.
 // peca_id aqui é sempre o id da PEÇA (produto_pecas), não da variante de
@@ -74,7 +75,25 @@ function rotuloCor(?string $cor): string {
 // Quantas unidades do produto dá para montar agora com as peças em estoque.
 // O saldo de estoque pertence à PEÇA (produto_pecas.estoque).
 // Cada peça pode ser composta por uma ou mais cores de filamento.
-function capacidadeMontagem(PDO $pdo, int $produtoId, bool $lock = false): array {
+// Com $produtoVarianteId (cor do produto com receita): conta só o livre das variantes de peça
+// daquela receita. Sem ele: o cálculo de hoje (qualquer cor da peça serve).
+function capacidadeMontagem(PDO $pdo, int $produtoId, bool $lock = false, ?int $produtoVarianteId = null): array {
+    $geral = capacidadeMontagemGeral($pdo, $produtoId, $lock);
+    $receita = $produtoVarianteId ? receitaDaCor($pdo, $produtoVarianteId) : [];
+    if (!$receita) return $geral;
+    $cap = PHP_INT_MAX;
+    $porLinha = [];
+    foreach ($receita as $l) {
+        $c = intdiv(max(0, saldo($pdo, $l['peca_variante_id'], 'livre')), max(1, $l['quantidade']));
+        $porLinha[] = [$l['nome'], $c];
+        $cap = min($cap, $c);
+    }
+    $geral['capacidade'] = $cap === PHP_INT_MAX ? 0 : $cap;
+    $geral['gargalos'] = array_values(array_map(fn($x) => $x[0], array_filter($porLinha, fn($x) => $x[1] === $geral['capacidade'])));
+    return $geral;
+}
+
+function capacidadeMontagemGeral(PDO $pdo, int $produtoId, bool $lock = false): array {
     $sqlPecas = "SELECT id, nome, quantidade, estoque, peso_gramas, tempo_producao_segundos, foto FROM produto_pecas WHERE produto_id = :id ORDER BY id";
     if ($lock) $sqlPecas .= " FOR UPDATE";
     $stmt = $pdo->prepare($sqlPecas);
@@ -330,7 +349,26 @@ function converterParaSegundos($valor): int {
  * Se o produto tem peças cadastradas em produto_pecas, soma as peças.
  * Se for produto simples sem peças, usa os campos diretos de produtos.
  */
-function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): array {
+// Com $produtoVarianteId: tempo, peso e cores pela receita e pela composição daquela cor.
+// Sem ele (ou sem receita): a regra de hoje.
+function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1, ?int $produtoVarianteId = null): array {
+    $r = calcularConsumoProdutoGeral($pdo, $produtoId, $quantidade);
+    $receita = $produtoVarianteId ? receitaDoProduto($pdo, $produtoVarianteId) : [];
+    if (!$receita) return $r;
+    $q = max(1, $quantidade);
+    $c = consumoDaReceita($pdo, $receita, 1);
+    $r['tempo_segundos_1un'] = $c['tempo_segundos'];
+    $r['tempo_formatado_1un'] = formatarTempoHHMMSS($c['tempo_segundos']);
+    $r['peso_gramas_1un'] = round($c['peso_gramas'], 2);
+    $r['tempo_segundos_total'] = $c['tempo_segundos'] * $q;
+    $r['tempo_formatado_total'] = formatarTempoHHMMSS($c['tempo_segundos'] * $q);
+    $r['peso_gramas_total'] = round($c['peso_gramas'] * $q, 2);
+    $r['cores'] = array_map(fn($x) => ['cor' => $x['cor'], 'material' => $x['material'], 'gramas_1un' => round($x['gramas'], 2), 'gramas_total' => round($x['gramas'] * $q, 2)], $c['cores']);
+    $r['produto_variante_id'] = $produtoVarianteId;
+    return $r;
+}
+
+function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade = 1): array {
     $quantidade = max(1, $quantidade);
 
     $stmtProd = $pdo->prepare("SELECT id, nome, tipo, peso_gramas, tempo_producao_segundos FROM produtos WHERE id = :id");
@@ -473,6 +511,23 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1): 
  * e consumo de filamento em gramas por cor e total geral, considerando as quantidades
  * do pedido e o que ainda falta produzir.
  */
+// Receita que vale para o item: a trocada só nele, ou a da cor escolhida (se tiver receita
+// ou composição). null = item antigo, sem cor resolvida: usa a regra de hoje.
+function receitaPropriaDoItem(PDO $pdo, array $it): ?array {
+    $itemId = (int) ($it['id'] ?? 0);
+    if ($itemId > 0) {
+        $st = $pdo->prepare('SELECT peca_variante_id, quantidade FROM pedido_item_receita WHERE pedido_item_id = :i');
+        $st->execute(['i' => $itemId]);
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows) return linhasDeReceita($pdo, $rows);
+    }
+    $vid = (int) ($it['produto_variante_id'] ?? 0);
+    if ($vid <= 0) return null;
+    if (receitaDaCor($pdo, $vid)) return receitaDaCor($pdo, $vid);
+    $r = receitaDoProduto($pdo, $vid);
+    return ($r && composicaoDaVariante($pdo, $vid)) ? $r : null;
+}
+
 function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
     $itens = $pedido['itens'] ?? [];
     $tempoTotalPedido = 0;
@@ -516,8 +571,12 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
         }
         $info1 = $cacheConsumo[$pid];
 
-        $t1un = $info1['tempo_segundos_1un'];
-        $p1un = $info1['peso_gramas_1un'];
+        // Item com receita (da cor, ou trocada só neste item): tempo, peso e cores por ela
+        $receitaItem = receitaPropriaDoItem($pdo, $it);
+        $consumoReceita = $receitaItem ? consumoDaReceita($pdo, $receitaItem, 1) : null;
+
+        $t1un = $consumoReceita ? $consumoReceita['tempo_segundos'] : $info1['tempo_segundos_1un'];
+        $p1un = $consumoReceita ? round($consumoReceita['peso_gramas'], 2) : $info1['peso_gramas_1un'];
 
         $tTotalItem = $t1un * $qtd;
         $tFuturoItem = $t1un * $restante;
@@ -525,7 +584,7 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
         $pFuturoItem = $p1un * $restante;
 
         $it['tempo_unitario_segundos'] = $t1un;
-        $it['tempo_unitario_formatado'] = $info1['tempo_formatado_1un'];
+        $it['tempo_unitario_formatado'] = formatarTempoHHMMSS($t1un);
         $it['tempo_total_segundos'] = $tTotalItem;
         $it['tempo_total_formatado'] = formatarTempoHHMMSS($tTotalItem);
         $it['tempo_futuro_segundos'] = $tFuturoItem;
@@ -543,7 +602,11 @@ function enriquecerPedidoComConsumo(PDO $pdo, array &$pedido): void {
         }
 
         $coresConsumoUsadas = [];
-        if ($varData && !empty($varData['pecas']) && is_array($varData['pecas'])) {
+        if ($consumoReceita) {
+            foreach ($consumoReceita['cores'] as $cr) {
+                $coresConsumoUsadas[$cr['cor']] = ($coresConsumoUsadas[$cr['cor']] ?? 0.0) + (float) $cr['gramas'];
+            }
+        } elseif ($varData && !empty($varData['pecas']) && is_array($varData['pecas'])) {
             foreach ($varData['pecas'] as $vp) {
                 $cNome = !empty($vp['cor']) ? trim((string)$vp['cor']) : 'Padrão / Única';
                 $pesoAtual = $pesoDaPeca((int) ($vp['peca_id'] ?? 0), $cNome);
