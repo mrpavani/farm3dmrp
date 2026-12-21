@@ -7,6 +7,10 @@
 
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 
+// Mesmo dia do banco local (horário de Brasília): sem isso, depois das 21h o PHP já está no dia
+// seguinte (UTC) e as datas "daqui a N dias" dos cenários ficam um dia fora.
+date_default_timezone_set('America/Sao_Paulo');
+
 const RAIZ_FARM = __DIR__ . '/..';
 const ESTRUTURA_PRODUCAO = __DIR__ . '/fixtures/estrutura_producao.sql';
 
