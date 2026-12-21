@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/estoque.php';
+require_once __DIR__ . '/../includes/ficha.php';
 $usuario = exigirLoginApi();
 $pdo = getDB();
 $method = $_SERVER['REQUEST_METHOD'];
@@ -232,9 +233,33 @@ if ($method === 'GET') {
         'cores' => $coresEstoque,
     ];
 
+    // Por cor: capacidade e gargalo pela receita de cada cor do produto (?variante= escolhe uma)
+    $porCor = [];
+    if (!$isSimples) {
+        $stV = $pdo->prepare('SELECT id FROM estoque_variantes WHERE produto_id = :p AND peca_id = 0 AND ativo = 1 ORDER BY cor');
+        $stV->execute(['p' => $paiId]);
+        foreach ($stV->fetchAll(PDO::FETCH_COLUMN) as $vid) {
+            if (!receitaDaCor($pdo, (int) $vid)) continue;
+            $cap = capacidadeMontagem($pdo, $paiId, false, (int) $vid);
+            $vv = varianteSalva($pdo, (int) $vid);
+            $porCor[] = ['variante_id' => (int) $vid, 'cor' => $vv['cor'], 'nome' => $vv['nome'], 'capacidade' => $cap['capacidade'], 'gargalos' => $cap['gargalos'],
+                'estoque_pronto' => saldo($pdo, (int) $vid, 'livre')];
+        }
+    }
+    $varianteEscolhida = (int) ($_GET['variante'] ?? 0);
+    if ($varianteEscolhida) {
+        $vv = varianteSalva($pdo, $varianteEscolhida);
+        if (!$vv || $vv['produto_id'] !== $paiId || $vv['peca_id'] !== 0) jsonError('Esta cor não é deste produto.');
+        $cap = capacidadeMontagem($pdo, $paiId, false, $varianteEscolhida);
+        $diag['capacidade_maxima'] = $cap['capacidade'];
+        $diag['gargalos'] = $cap['gargalos'];
+    }
+
     jsonResponse([
         'produto' => $produto,
         'is_simples' => $isSimples,
+        'variante' => $varianteEscolhida ?: null,
+        'por_cor' => $porCor,
         'capacidade_maxima' => $diag['capacidade_maxima'],
         'meta' => $meta,
         'pode_atender_meta' => ($diag['capacidade_maxima'] >= $meta),
@@ -248,10 +273,10 @@ if ($method === 'GET') {
 
 // ------------------------------------------------------------
 // POST /api/produtos_composicao.php?acao=montar
-// Body: { produto_pai_id: N, quantidade: Q }
-// Baixa as peças do estoque (de qualquer cor disponível) e incrementa o
-// produto final montado. Usa a mesma regra de includes/estoque.php que a
-// Bancada da Fábrica, para não haver dois caminhos de montagem divergentes.
+// Body: { produto_pai_id: N, quantidade: Q, produto_variante_id? }
+// Consome as peças da receita da cor e o produto entra no livre daquela cor.
+// Mesma regra da Bancada da Fábrica (includes/producao.php: montar).
+// Produto com várias cores sem cor escolhida: "Escolha a cor do produto".
 // ------------------------------------------------------------
 if ($method === 'POST' && ($_GET['acao'] ?? '') === 'montar') {
     $b = readJsonBody();
@@ -268,7 +293,9 @@ if ($method === 'POST' && ($_GET['acao'] ?? '') === 'montar') {
 
     $pdo->beginTransaction();
     try {
-        $novoEstoque = montarProduto($pdo, $paiId, $qtdMontar, $usuario['id']);
+        $variante = varianteProdutoDaRota($pdo, $paiId, (int) ($b['produto_variante_id'] ?? 0));
+        montar($pdo, $variante, $qtdMontar, null, (int) $usuario['id']);
+        $novoEstoque = (int) $pdo->query('SELECT estoque FROM produtos WHERE id = ' . $paiId)->fetchColumn();
         $pdo->commit();
 
         jsonResponse([
@@ -292,9 +319,10 @@ if ($method === 'POST' && ($_GET['acao'] ?? '') === 'montar') {
 // peça. Uma peça pode ter várias cores (ex.: Chave de fenda em Cinza e em
 // Laranja) ou uma só linha de cor vazia/"qualquer cor" (ex.: Suporte).
 //
-// O saldo (estoque) de uma cor JÁ CADASTRADA nunca é sobrescrito por aqui
-// — esse saldo pertence à Bancada da Fábrica. "estoque" só é usado como
-// saldo inicial quando a cor é nova (sem cor_id ainda existente).
+// O saldo de uma cor JÁ CADASTRADA nunca é sobrescrito por aqui — ele muda
+// só pelo livro do estoque. "estoque" de cor ou peça nova entra como
+// "Estoque inicial" (ajuste no livro). Cor renomeada leva o saldo; cor ou
+// peça removida com saldo sai pelo livro (DEF-09, sem baixa falsa).
 // ------------------------------------------------------------
 if ($method === 'POST') {
     $paiId = (int) ($_GET['produto_pai_id'] ?? 0);
@@ -400,21 +428,25 @@ if ($method === 'POST') {
                 $stmtInsPeca->execute([
                     'produto_id' => $paiId, 'nome' => $p['nome'],
                     'qtd' => $p['quantidade'],
-                    'estoque' => $p['estoque'],
+                    'estoque' => 0,
                     'peso' => $p['peso_gramas'], 'tempo' => $p['tempo_producao_segundos'],
                     'foto' => $p['foto'],
                 ]);
                 $pecaId = (int) $pdo->lastInsertId();
+                $pecaNova = true;
             }
             $pecasMantidas[] = $pecaId;
 
             $stmtCoresAtuais->execute(['peca_id' => $pecaId]);
             $coresAtuais = $stmtCoresAtuais->fetchAll(); // id, cor, estoque, peso_gramas
             $idsCoresAtuais = array_map(fn($c) => (int) $c['id'], $coresAtuais);
+            $corAntigaPorId = array_column($coresAtuais, 'cor', 'id');
+            $iniciais = [];
 
             $coresMantidas = [];
             foreach ($p['cores'] as $c) {
                 if ($c['cor_id'] && in_array($c['cor_id'], $idsCoresAtuais, true)) {
+                    renomearCorDoItem($pdo, $paiId, $pecaId, $corAntigaPorId[$c['cor_id']] ?? null, $c['cor']);
                     $stmtUpdCor->execute([
                         'cor' => $c['cor'], 'peso' => $c['peso_gramas'], 'tempo' => $c['tempo_producao_segundos'], 'foto' => $c['foto'],
                         'id' => $c['cor_id'], 'peca_id' => $pecaId,
@@ -423,29 +455,27 @@ if ($method === 'POST') {
                 } else {
                     $stmtInsCor->execute([
                         'peca_id' => $pecaId, 'cor' => $c['cor'],
-                        'estoque' => $c['estoque_inicial'], 'peso' => $c['peso_gramas'], 'tempo' => $c['tempo_producao_segundos'], 'foto' => $c['foto'],
+                        'estoque' => totalDaPeca($pdo, $pecaId), 'peso' => $c['peso_gramas'], 'tempo' => $c['tempo_producao_segundos'], 'foto' => $c['foto'],
                     ]);
+                    if ($c['estoque_inicial'] > 0) $iniciais[] = [$c['cor'], $c['estoque_inicial']];
                 }
                 $totalCores++;
             }
 
             $idsCoresRemovidas = array_diff($idsCoresAtuais, $coresMantidas);
+            // Cor removida com saldo: sai pelo livro e a variante fica inativa (sem baixa falsa).
+            foreach ($idsCoresRemovidas as $cRem) {
+                if (corDeEstoque($corAntigaPorId[$cRem] ?? null) === '') continue;
+                retirarCorDoItem($pdo, $paiId, $pecaId, $corAntigaPorId[$cRem], "Cor removida da peça \"{$p['nome']}\"");
+            }
+            foreach ($iniciais as [$corIni, $qIni]) {
+                estoqueInicial($pdo, varianteParaEstoqueInicial($pdo, $paiId, $pecaId, $corIni), $qIni, (int) $usuario['id'], "peça {$p['nome']}");
+            }
+            if (!empty($pecaNova) && $p['estoque'] > 0) {
+                estoqueInicial($pdo, varianteParaEstoqueInicial($pdo, $paiId, $pecaId), $p['estoque'], (int) $usuario['id'], "peça {$p['nome']}");
+            }
+            $pecaNova = false;
             if ($idsCoresRemovidas) {
-                // Removida do cadastro, mas se tinha saldo, esse saldo precisa
-                // ficar registrado como baixa — senão a peça só "some" do livro.
-                foreach ($coresAtuais as $c) {
-                    if (!in_array((int) $c['id'], $idsCoresRemovidas, true)) continue;
-                    if ((int) $c['estoque'] > 0) {
-                        registrarMovimento($pdo, 'peca_ajuste', [
-                            'produto_id'   => $paiId,
-                            'peca_id'      => $pecaId,
-                            'quantidade'   => -(int) $c['estoque'],
-                            'saldo_depois' => 0,
-                            'usuario_id'   => $usuario['id'],
-                            'observacoes'  => 'Cor removida da ficha técnica (cor: ' . rotuloCor($c['cor']) . ', tinha ' . $c['estoque'] . ' em estoque).',
-                        ]);
-                    }
-                }
                 $in = implode(',', array_fill(0, count($idsCoresRemovidas), '?'));
                 $pdo->prepare("DELETE FROM produto_pecas_cores WHERE peca_id = ? AND id IN ($in)")
                     ->execute(array_merge([$pecaId], array_values($idsCoresRemovidas)));
@@ -454,26 +484,12 @@ if ($method === 'POST') {
 
         $pecasRemovidas = array_diff($idsAtuais, $pecasMantidas);
         if ($pecasRemovidas) {
-            // Mesma lógica: se a peça removida ainda tinha saldo em alguma cor,
-            // registra a baixa antes do DELETE (a cascade tira as cores junto).
+            // Peça removida com saldo: o saldo de cada cor sai pelo livro antes do DELETE.
             $in = implode(',', array_fill(0, count($pecasRemovidas), '?'));
-            $stmtSaldoRemovido = $pdo->prepare("
-                SELECT pp.id, pp.nome, COALESCE(pp.estoque, 0) AS total
-                FROM produto_pecas pp
-                WHERE pp.id IN ($in)
-            ");
+            $stmtSaldoRemovido = $pdo->prepare("SELECT id, nome FROM produto_pecas WHERE id IN ($in)");
             $stmtSaldoRemovido->execute(array_values($pecasRemovidas));
             foreach ($stmtSaldoRemovido->fetchAll() as $r) {
-                if ((int) $r['total'] > 0) {
-                    registrarMovimento($pdo, 'peca_ajuste', [
-                        'produto_id'   => $paiId,
-                        'peca_id'      => (int) $r['id'],
-                        'quantidade'   => -(int) $r['total'],
-                        'saldo_depois' => 0,
-                        'usuario_id'   => $usuario['id'],
-                        'observacoes'  => 'Peça "' . $r['nome'] . '" removida da ficha técnica (tinha ' . $r['total'] . ' em estoque).',
-                    ]);
-                }
+                retirarPecaDaFicha($pdo, (int) $r['id'], $r['nome']);
             }
             $pdo->prepare("DELETE FROM produto_pecas WHERE produto_id = ? AND id IN ($in)")
                 ->execute(array_merge([$paiId], array_values($pecasRemovidas)));
@@ -500,6 +516,8 @@ if ($method === 'POST') {
             'tempo' => $totais['total_tempo'],
             'id' => $paiId,
         ]);
+
+        sincronizarVariantesDoProduto($pdo, $paiId);
 
         // Sincroniza custo de filamento e preço do produto pai com base nas novas peças
         $infoCusto = calcularCustoFilamentoProduto($pdo, $paiId);

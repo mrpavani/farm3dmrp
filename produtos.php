@@ -117,9 +117,20 @@ require __DIR__ . '/includes/header.php';
                     </div>
 
                     <div class="prod-grid-status">
-                        <div>
+                        <div id="blocoEstoqueInicial">
                             <label for="prodEstoque">Estoque Inicial (un)</label>
                             <input type="number" id="prodEstoque" min="0" step="1" placeholder="0" inputmode="numeric">
+                        </div>
+                        <div id="blocoAjustarEstoque" hidden>
+                            <label>Estoque pronto (livre)</label>
+                            <div id="ajEstoqueResumo" class="prod-tipo-dica">Carregando…</div>
+                            <button type="button" class="secundario" id="btnAbrirAjuste">Ajustar estoque</button>
+                            <div id="ajEstoqueForm" hidden style="margin-top:8px;display:grid;gap:6px">
+                                <select id="ajVariante" aria-label="Cor"></select>
+                                <input type="number" id="ajSaldo" min="0" step="1" inputmode="numeric" placeholder="Saldo contado" aria-label="Novo saldo livre">
+                                <input type="text" id="ajMotivo" maxlength="200" placeholder="Motivo (ex.: contagem de dezembro)" aria-label="Motivo do ajuste">
+                                <button type="button" class="primario" id="btnConfirmarAjuste">Gravar ajuste</button>
+                            </div>
                         </div>
                         <div>
                             <label for="prodAtivo">Status</label>

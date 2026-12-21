@@ -60,7 +60,7 @@ function corDeCadastroValida(?string $cor): bool {
 
 // Zera pelo livro o saldo de uma variante que saiu do cadastro e a desativa.
 // Recusa se houver peças reservadas para pedido (a reserva é do pedido).
-function retirarVariante(PDO $pdo, int $varianteId): void {
+function retirarVariante(PDO $pdo, int $varianteId, string $obs = 'Cor removida do cadastro'): void {
     $v = varianteSalva($pdo, $varianteId);
     if (!$v) return;
     $s = saldosDaVariante($pdo, $varianteId);
@@ -75,7 +75,7 @@ function retirarVariante(PDO $pdo, int $varianteId): void {
     }
     foreach ($movs as $de) {
         moverSaldo($pdo, $varianteId, $de, null, saldo($pdo, $varianteId, $de[0], $de[1]), 'ajuste',
-            ['observacoes' => 'Cor removida do cadastro']);
+            ['observacoes' => $obs]);
     }
     $pdo->prepare('UPDATE estoque_variantes SET ativo = 0 WHERE id = :id')->execute(['id' => $varianteId]);
 }

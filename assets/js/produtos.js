@@ -960,7 +960,12 @@ async function abrirModal(p = null) {
     $('prodNome').value = p ? p.nome : '';
     $('prodTipo').value = p ? (p.tipo || 'simples') : 'simples';
     $('prodPreco').value = p ? Number(p.preco).toFixed(2) : '';
-    $('prodEstoque').value = p ? Number(p.estoque) : '0';
+    $('prodEstoque').value = '0';
+    // Estoque inicial só no cadastro novo; na edição o estoque muda só por "Ajustar estoque" (vai ao livro)
+    $('blocoEstoqueInicial').hidden = !!p;
+    $('blocoAjustarEstoque').hidden = !p;
+    $('ajEstoqueForm').hidden = true;
+    $('ajEstoqueResumo').textContent = 'Carregando…';
     if ($('prodPeso')) $('prodPeso').value = p && Number(p.peso_gramas) > 0 ? Number(p.peso_gramas) : '';
     if ($('prodTempo')) $('prodTempo').value = p ? (p.tempo_producao_formatado || (p.tempo_producao_segundos ? formatarSegundosHHMMSS(p.tempo_producao_segundos) : '')) : '';
     $('prodAtivo').value = p ? String(p.ativo) : '1';
@@ -1015,6 +1020,7 @@ async function abrirModal(p = null) {
         try {
             const detalhe = await App.api(`api/produtos.php?id=${p.id}`);
             if (detalhe) {
+                prepararAjusteEstoque(p.id, detalhe);
                 if (detalhe.tem_pecas && detalhe.pecas && detalhe.pecas.length > 0) {
                     modalProdPecas = detalhe.pecas.map(pec => ({
                         peca_id: pec.id,
@@ -1089,7 +1095,7 @@ async function salvar(ev) {
         preco: parseFloat($('prodPreco').value) || 0,
         preco_manual: precoManualCadastrado ? 1 : 0,
         custo_manual: custoFilManual ? 1 : 0,
-        estoque: parseInt($('prodEstoque').value) || 0,
+        estoque: editandoId ? undefined : (parseInt($('prodEstoque').value) || 0),
         peso_gramas: parseFloat($('prodPeso')?.value) || 0,
         tempo_producao_segundos: parseTempoParaSegundos($('prodTempo')?.value),
         tem_embalagem: temEmb ? 1 : 0,
@@ -1179,6 +1185,49 @@ async function salvar(ev) {
         btn.disabled = false;
     }
 }
+
+// ----- Ajustar estoque (edição): o livre de uma cor passa a ser o saldo contado, com motivo no livro
+let ajusteProdutoId = null;
+function prepararAjusteEstoque(produtoId, detalhe) {
+    ajusteProdutoId = produtoId;
+    const cores = (detalhe.variantes || []).filter(v => v.peca_id === 0 && v.ativo);
+    const sel = $('ajVariante');
+    sel.innerHTML = '';
+    if (cores.length === 0) {
+        sel.add(new Option(`${detalhe.nome} (livre: ${Number(detalhe.estoque) || 0})`, '0'));
+        $('ajEstoqueResumo').textContent = `${Number(detalhe.estoque) || 0} un.`;
+    } else {
+        cores.forEach(v => sel.add(new Option(`${v.cor || 'Sem cor definida'} (livre: ${v.livre})`, String(v.variante_id))));
+        $('ajEstoqueResumo').textContent = cores.map(v => `${v.cor || 'Sem cor definida'}: ${v.livre}`).join(' · ')
+            + (cores.some(v => v.reservado > 0) ? ` · reservado p/ pedidos: ${cores.reduce((a, v) => a + v.reservado, 0)}` : '');
+    }
+    sel.hidden = sel.options.length < 2;
+}
+$('btnAbrirAjuste')?.addEventListener('click', () => {
+    $('ajEstoqueForm').hidden = !$('ajEstoqueForm').hidden;
+    if (!$('ajEstoqueForm').hidden) $('ajSaldo').focus();
+});
+$('btnConfirmarAjuste')?.addEventListener('click', async () => {
+    const saldo = $('ajSaldo').value.trim();
+    const motivo = $('ajMotivo').value.trim();
+    if (saldo === '' || parseInt(saldo) < 0) { App.toast('Informe o saldo contado (0 ou mais).', 'erro'); $('ajSaldo').focus(); return; }
+    if (!motivo) { App.toast('Informe o motivo do ajuste.', 'erro'); $('ajMotivo').focus(); return; }
+    const btn = $('btnConfirmarAjuste');
+    btn.disabled = true;
+    try {
+        const r = await App.api(`api/produtos.php?id=${ajusteProdutoId}&acao=ajustar_estoque`, 'PATCH',
+            { variante_id: parseInt($('ajVariante').value) || 0, novo_saldo: parseInt(saldo), motivo });
+        App.toast(r.mensagem);
+        $('ajSaldo').value = ''; $('ajMotivo').value = '';
+        prepararAjusteEstoque(ajusteProdutoId, await App.api(`api/produtos.php?id=${ajusteProdutoId}`));
+        $('ajEstoqueForm').hidden = true;
+        carregar();
+    } catch (e) {
+        App.toast(e.message, 'erro');
+    } finally {
+        btn.disabled = false;
+    }
+});
 
 async function alternarAtivo(id, ativar) {
     const p = produtos.find(x => x.id === id);

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/estoque.php';
+require_once __DIR__ . '/../includes/ficha.php';
 $usuario = exigirLoginApi();
 $pdo = getDB();
 $method = $_SERVER['REQUEST_METHOD'];
@@ -52,7 +53,6 @@ function dadosProduto(array $b, ?array $atual = null): array {
         'foto' => $foto,
         'descricao' => $descricao === '' ? null : $descricao,
         'preco' => $preco,
-        'estoque' => (int) ($b['estoque'] ?? 0),
         'peso_gramas' => round((float) $peso, 2),
         'tempo_producao_segundos' => $tempoSegundos,
         'tem_embalagem' => $temEmbalagem,
@@ -169,6 +169,7 @@ if ($method === 'GET') {
         if (!empty($infoCusto['peso_total_gramas'])) {
             $produto['peso_gramas_calculado'] = $infoCusto['peso_total_gramas'];
         }
+        $produto += variantesEReceitasDoProduto($pdo, (int) $_GET['id']);
 
         jsonResponse($produto);
     }
@@ -334,7 +335,7 @@ if ($method === 'POST') {
             INSERT INTO produtos 
                 (nome, tipo, foto, descricao, preco, estoque, peso_gramas, tempo_producao_segundos, tem_embalagem, valor_embalagem, valor_outros, margem_lucro, custo_filamento, custo_total, ativo)
             VALUES 
-                (:nome, :tipo, :foto, :descricao, :preco, :estoque, :peso_gramas, :tempo_producao_segundos, :tem_embalagem, :valor_embalagem, :valor_outros, :margem_lucro, :custo_filamento, :custo_total, :ativo)
+                (:nome, :tipo, :foto, :descricao, :preco, 0, :peso_gramas, :tempo_producao_segundos, :tem_embalagem, :valor_embalagem, :valor_outros, :margem_lucro, :custo_filamento, :custo_total, :ativo)
         ");
         $stmt->execute($d);
         $novoId = (int) $pdo->lastInsertId();
@@ -367,11 +368,16 @@ if ($method === 'POST') {
                     $stmtInsCorPeca->execute([
                         'peca_id' => $pecaId,
                         'cor' => trim($cp['cor'] ?? '') ?: null,
-                        'estoque' => max(0, (int)($cp['estoque'] ?? 0)),
+                        'estoque' => totalDaPeca($pdo, $pecaId),
                         'peso' => isset($cp['peso_gramas']) && $cp['peso_gramas'] !== '' ? max(0.0, (float)$cp['peso_gramas']) : null,
                         'tempo' => isset($cp['tempo_producao_segundos']) && $cp['tempo_producao_segundos'] !== '' ? converterParaSegundos($cp['tempo_producao_segundos']) : null,
                         'foto' => trim($cp['foto'] ?? '') ?: null,
                     ]);
+                }
+                // Estoque inicial de cada cor entra pelo livro, na cor certa
+                foreach ($coresPeca as $cp) {
+                    $q = max(0, (int) ($cp['estoque'] ?? 0));
+                    if ($q > 0) estoqueInicial($pdo, varianteParaEstoqueInicial($pdo, $novoId, $pecaId, $cp['cor'] ?? null), $q, (int) $usuario['id'], "peça {$pv['nome']}");
                 }
             }
         } elseif (!empty($coresValidas)) {
@@ -388,6 +394,13 @@ if ($method === 'POST') {
                     'tempo_producao_segundos' => $cv['tempo_producao_segundos'],
                 ]);
             }
+        }
+
+        // Variantes acompanham as cores; o Estoque inicial do produto entra pelo livro
+        sincronizarVariantesDoProduto($pdo, $novoId);
+        $estoqueInicialProduto = max(0, (int) ($raw['estoque'] ?? 0));
+        if ($estoqueInicialProduto > 0) {
+            estoqueInicial($pdo, varianteParaEstoqueInicial($pdo, $novoId, 0), $estoqueInicialProduto, (int) $usuario['id'], 'cadastro do produto');
         }
 
         // Recalcula custos e formação de preço com base no custo médio e na composição de peças/cores
@@ -583,7 +596,7 @@ if ($method === 'PUT') {
     try {
         $stmt = $pdo->prepare("
             UPDATE produtos 
-            SET nome = :nome, tipo = :tipo, foto = :foto, descricao = :descricao, preco = :preco, estoque = :estoque,
+            SET nome = :nome, tipo = :tipo, foto = :foto, descricao = :descricao, preco = :preco,
                 peso_gramas = :peso_gramas, tempo_producao_segundos = :tempo_producao_segundos,
                 tem_embalagem = :tem_embalagem, valor_embalagem = :valor_embalagem, valor_outros = :valor_outros,
                 margem_lucro = :margem_lucro, custo_filamento = :custo_filamento, custo_total = :custo_total,
@@ -608,7 +621,7 @@ if ($method === 'PUT') {
                 VALUES (:produto_id, :nome, :qtd, :peso, :tempo, :foto)
             ");
 
-            $stmtCoresAtuais = $pdo->prepare("SELECT id FROM produto_pecas_cores WHERE peca_id = :peca_id");
+            $stmtCoresAtuais = $pdo->prepare("SELECT id, cor FROM produto_pecas_cores WHERE peca_id = :peca_id");
             $stmtUpdCor = $pdo->prepare("
                 UPDATE produto_pecas_cores SET cor = :cor, peso_gramas = :peso, tempo_producao_segundos = :tempo, foto = :foto
                 WHERE id = :id AND peca_id = :peca_id
@@ -638,15 +651,19 @@ if ($method === 'PUT') {
                 $pecasMantidas[] = $pecaId;
 
                 $stmtCoresAtuais->execute(['peca_id' => $pecaId]);
-                $idsCoresAtuais = array_map('intval', $stmtCoresAtuais->fetchAll(PDO::FETCH_COLUMN));
+                $corAntigaPorId = $stmtCoresAtuais->fetchAll(PDO::FETCH_KEY_PAIR);
+                $idsCoresAtuais = array_map('intval', array_keys($corAntigaPorId));
                 $coresMantidas = [];
                 $coresPeca = $pv['cores'] ?: [['cor' => null, 'estoque' => 0, 'peso_gramas' => null, 'tempo_producao_segundos' => null]];
+                $iniciais = [];
 
                 foreach ($coresPeca as $cp) {
                     $cId = (int)($cp['cor_id'] ?? ($cp['id'] ?? 0));
                     $pCor = isset($cp['peso_gramas']) && $cp['peso_gramas'] !== '' ? max(0.0, (float)$cp['peso_gramas']) : null;
                     $tCor = isset($cp['tempo_producao_segundos']) && $cp['tempo_producao_segundos'] !== '' ? converterParaSegundos($cp['tempo_producao_segundos']) : null;
                     if ($cId && in_array($cId, $idsCoresAtuais, true)) {
+                        // Cor renomeada leva o saldo junto
+                        renomearCorDoItem($pdo, $id, $pecaId, $corAntigaPorId[$cId] ?? null, trim($cp['cor'] ?? '') ?: null);
                         $stmtUpdCor->execute([
                             'cor' => trim($cp['cor'] ?? '') ?: null,
                             'peso' => $pCor,
@@ -659,14 +676,24 @@ if ($method === 'PUT') {
                         $stmtInsCor->execute([
                             'peca_id' => $pecaId,
                             'cor' => trim($cp['cor'] ?? '') ?: null,
-                            'estoque' => max(0, (int)($cp['estoque'] ?? 0)),
+                            'estoque' => totalDaPeca($pdo, $pecaId),
                             'peso' => $pCor,
                             'tempo' => $tCor,
                             'foto' => trim($cp['foto'] ?? '') ?: null
                         ]);
+                        $q = max(0, (int) ($cp['estoque'] ?? 0));
+                        if ($q > 0) $iniciais[] = [trim($cp['cor'] ?? '') ?: null, $q];
                     }
                 }
                 $removerCores = array_diff($idsCoresAtuais, $coresMantidas);
+                // Cor removida com saldo: sai pelo livro (sem baixa falsa). A linha sem cor não tem estoque próprio.
+                foreach ($removerCores as $cRem) {
+                    if (corDeEstoque($corAntigaPorId[$cRem] ?? null) === '') continue;
+                    retirarCorDoItem($pdo, $id, $pecaId, $corAntigaPorId[$cRem], "Cor removida da peça \"{$pv['nome']}\"");
+                }
+                foreach ($iniciais as [$corIni, $qIni]) {
+                    estoqueInicial($pdo, varianteParaEstoqueInicial($pdo, $id, $pecaId, $corIni), $qIni, (int) $usuario['id'], "peça {$pv['nome']}");
+                }
                 if ($removerCores) {
                     $inC = implode(',', array_fill(0, count($removerCores), '?'));
                     $pdo->prepare("DELETE FROM produto_pecas_cores WHERE peca_id = ? AND id IN ($inC)")
@@ -676,6 +703,12 @@ if ($method === 'PUT') {
 
             $removerPecas = array_diff($idsAtuais, $pecasMantidas);
             if ($removerPecas) {
+                // Peça removida com saldo: sai pelo livro e as variantes ficam inativas
+                $nomes = $pdo->prepare('SELECT nome FROM produto_pecas WHERE id = :id');
+                foreach ($removerPecas as $pRem) {
+                    $nomes->execute(['id' => $pRem]);
+                    retirarPecaDaFicha($pdo, (int) $pRem, (string) $nomes->fetchColumn());
+                }
                 $inP = implode(',', array_fill(0, count($removerPecas), '?'));
                 $pdo->prepare("DELETE FROM produto_pecas WHERE produto_id = ? AND id IN ($inP)")
                     ->execute(array_merge([$id], array_values($removerPecas)));
@@ -684,6 +717,20 @@ if ($method === 'PUT') {
 
         // Se NÃO tem peças, sincroniza produto_cores
         if (!$temPecas) {
+            // Renomeadas levam o saldo; removidas saem pelo livro
+            $antigas = $pdo->prepare('SELECT id, cor FROM produto_cores WHERE produto_id = :id');
+            $antigas->execute(['id' => $id]);
+            $corAntigaPorId = $antigas->fetchAll(PDO::FETCH_KEY_PAIR);
+            $novasNomes = array_map(fn($c) => mb_strtolower(corDeEstoque($c['cor'])), $coresValidas);
+            foreach ($coresValidas as $cv) {
+                if ($cv['id'] && isset($corAntigaPorId[$cv['id']])) renomearCorDoItem($pdo, $id, 0, $corAntigaPorId[$cv['id']], $cv['cor']);
+            }
+            $renomeadas = array_filter(array_map(fn($c) => $c['id'], $coresValidas));
+            foreach ($corAntigaPorId as $cIdAnt => $corAnt) {
+                if (in_array((int) $cIdAnt, $renomeadas, true) || corDeEstoque($corAnt) === '') continue;
+                if (in_array(mb_strtolower(corDeEstoque($corAnt)), $novasNomes, true)) continue;
+                retirarCorDoItem($pdo, $id, 0, $corAnt, 'Cor removida do produto');
+            }
             $pdo->prepare("DELETE FROM produto_cores WHERE produto_id = :id")->execute(['id' => $id]);
             if (!empty($coresValidas)) {
                 $stmtInsCor = $pdo->prepare("
@@ -700,6 +747,8 @@ if ($method === 'PUT') {
                 }
             }
         }
+
+        sincronizarVariantesDoProduto($pdo, $id);
 
         // Recalcula custos e formação de preço com base no custo médio e na composição de peças/cores
         $infoCusto = calcularCustoFilamentoProduto($pdo, $id);
@@ -732,6 +781,41 @@ if ($method === 'PUT') {
 // PATCH /api/produtos.php?id=N   Body: { ativo: true|false }
 // Produto inativo some da tela de pedido, mas continua nos pedidos antigos.
 // ------------------------------------------------------------
+if ($method === 'PATCH' && ($_GET['acao'] ?? '') === 'ajustar_estoque') {
+    // PATCH /api/produtos.php?id=N&acao=ajustar_estoque  Body: {variante_id, novo_saldo, motivo}
+    // Inventário: o livre da cor passa a ser novo_saldo (reservas não mudam). O motivo vai ao livro.
+    $id = (int) ($_GET['id'] ?? 0);
+    $b = readJsonBody();
+    $motivo = trim((string) ($b['motivo'] ?? ''));
+    // variante_id 0 = produto ainda sem cor de estoque (usa a cor padrão do produto)
+    if (!$id || !isset($b['novo_saldo'])) jsonError('Informe o novo saldo.');
+    if ($motivo === '') jsonError('Informe o motivo do ajuste.');
+    if (!is_numeric($b['novo_saldo']) || (int) $b['novo_saldo'] < 0) jsonError('O saldo não pode ser negativo.');
+
+    $pdo->beginTransaction();
+    try {
+        $vid = (int) ($b['variante_id'] ?? 0);
+        if (!$vid) {
+            if (!$pdo->query('SELECT id FROM produtos WHERE id = ' . $id)->fetchColumn()) throw new Exception('Produto não encontrado.');
+            $vid = varianteParaEstoqueInicial($pdo, $id, 0);
+        }
+        $v = varianteSalva($pdo, $vid);
+        if (!$v || $v['produto_id'] !== $id) throw new Exception('Esta cor não é deste produto.');
+        $r = ajustarSaldoLivre($pdo, $v['id'], (int) $b['novo_saldo'], "Ajuste de \"{$v['nome']}\": $motivo", (int) $usuario['id']);
+        $pdo->commit();
+        jsonResponse([
+            'id' => $id,
+            'variante_id' => $v['id'],
+            'saldo_anterior' => $r['saldo_anterior'],
+            'novo_saldo' => $r['novo_saldo'],
+            'mensagem' => "Estoque livre de {$v['nome']}: {$r['saldo_anterior']} → {$r['novo_saldo']}.",
+        ]);
+    } catch (Exception $e) {
+        $pdo->rollBack();
+        jsonError($e->getMessage());
+    }
+}
+
 if ($method === 'PATCH') {
     $id = (int) ($_GET['id'] ?? 0);
     $b = readJsonBody();
@@ -749,8 +833,8 @@ if ($method === 'PATCH') {
 
 // ------------------------------------------------------------
 // DELETE /api/produtos.php?id=N
-// Só exclui produtos que nunca foram usados em pedidos ou em fichas técnicas;
-// os demais devem ser desativados para preservar o histórico.
+// Só exclui produtos que nunca entraram em pedido e estão com o estoque zerado
+// (em todas as cores e peças); os demais devem ser desativados para preservar o histórico.
 // ------------------------------------------------------------
 if ($method === 'DELETE') {
     $id = (int) ($_GET['id'] ?? 0);
@@ -761,6 +845,11 @@ if ($method === 'DELETE') {
     if ((int) $uso->fetchColumn() > 0) {
         jsonError('Este produto já foi usado em pedidos e não pode ser excluído. Desative-o para que não apareça mais nos pedidos.');
     }
+
+    if (saldoTotalDoProduto($pdo, $id) !== 0) {
+        jsonError('Este produto ainda tem estoque (pronto ou em peças). Zere o estoque antes de excluir, ou desative o produto.');
+    }
+    $pdo->prepare('UPDATE estoque_variantes SET ativo = 0 WHERE produto_id = :id')->execute(['id' => $id]);
 
     // As peças do produto saem junto (produto_pecas tem ON DELETE CASCADE).
     $stmt = $pdo->prepare("DELETE FROM produtos WHERE id = :id");
