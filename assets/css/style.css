@@ -3733,3 +3733,84 @@ td.contato a:hover { color: var(--primary); }
     scrollbar-width: thin;
 }
 .abas .aba { flex: none; white-space: nowrap; }
+
+/* Cores e contagem */
+.nav-selo {
+    margin-left: auto;
+    min-width: 20px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--warning-solid);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.nav-selo[hidden] { display: none; }
+.cores-progresso { display: grid; gap: 10px; margin-bottom: 16px; }
+.cores-progresso strong { font-size: 16px; }
+.cores-trilho { height: 8px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.cores-trilho span { display: block; height: 100%; width: 0; background: var(--success-solid); transition: width .25s ease-out; }
+.cores-so-faltam { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; cursor: pointer; }
+.cores-lista { display: grid; gap: 8px; }
+button.cores-produto {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; min-height: 60px; padding: 10px 16px; text-align: left; white-space: normal;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; box-shadow: none;
+}
+button.cores-produto:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+.cores-produto-nome { display: grid; gap: 2px; min-width: 0; }
+.cores-produto-nome small { color: var(--text-3); font-weight: 400; font-size: 12.5px; }
+.cores-produto .badge { flex: none; }
+.cores-vazio { padding: 24px 16px; text-align: center; color: var(--text-2); }
+.cores-conteudo { display: grid; gap: 14px; margin-top: 14px; }
+.cores-conteudo > button { justify-self: start; }
+#modalCores .cores-conteudo, #corFilaCorpo { margin-top: 0; }
+#corSoFaltam { width: 18px; height: 18px; min-height: 0; padding: 0; box-shadow: none; }
+.cores-conteudo label.cores-receita { font-size: 14px; color: var(--text); }
+.cores-intro { margin: 0; color: var(--text-2); font-size: 14px; }
+.cores-bloco { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+.cores-bloco.pendente { border-color: var(--warning-bd); }
+.cores-bloco > button { justify-self: start; }
+.cores-bloco h3, .cores-separador { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: 15px; }
+.cores-bloco h3 small { font-weight: 500; font-size: 12.5px; color: var(--text-3); }
+.cores-conteudo small.certo { color: var(--success); }
+.cores-conteudo small.errado { color: var(--warning); font-weight: 700; }
+.cores-grupo { display: grid; gap: 8px; }
+.cores-linha { display: flex; align-items: center; gap: 8px; }
+.cores-linha input[type="text"] { flex: 1 1 140px; min-width: 0; }
+.cores-linha select { flex: 0 1 150px; width: auto; min-width: 0; }
+.cores-linha small { flex: none; color: var(--text-3); }
+.cores-linha.faltando input[type="text"] { border-color: var(--danger-solid); background: var(--danger-bg); }
+.cores-falta { margin: 0; color: var(--danger); font-weight: 600; font-size: 13px; }
+.cor-bolinha { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border-strong); }
+.cores-modo { display: grid; gap: 6px; }
+.cores-modo label, .cores-manter { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.cores-modo input, .cores-manter input, .cores-so-faltam input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 0; }
+.cores-nome-comp { display: grid; gap: 4px; margin: 0; font-size: 13px; }
+.cores-receita { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-size: 14px; font-weight: 500; }
+.cores-receita select { width: auto; min-width: 150px; }
+.cores-receita > strong { text-align: right; }
+.cores-qtds { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.cores-qtds label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
+.cores-qtds input { width: 68px; text-align: right; }
+.cores-conta { display: flex; align-items: center; gap: 10px; }
+.cores-conta-nome { flex: 1; display: grid; min-width: 0; }
+.cores-conta-nome small { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.cores-conta input { flex: none; width: 92px; text-align: right; font-size: 16px; font-variant-numeric: tabular-nums; }
+.cores-acoes { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.cores-definir { display: flex; gap: 8px; flex-wrap: wrap; }
+.cores-definir select { flex: 1 1 120px; min-width: 0; width: auto; }
+.cores-pedido-texto { margin: 0; font-size: 13px; color: var(--text-2); }
+@media (max-width: 560px) {
+    #corPassos { display: flex; flex-wrap: wrap; overflow: visible; }
+    #corPassos .aba { flex: 1 1 auto; padding: 0 10px; }
+    .cores-linha { flex-wrap: wrap; }
+    .cores-linha input[type="text"] { flex-basis: calc(100% - 90px); }
+    .cores-linha select { order: 5; flex: 1 1 60%; margin-left: 26px; }
+    .cores-linha small { order: 6; }
+    .cores-receita.varias { flex-direction: column; align-items: stretch; }
+    .cores-qtds { justify-content: flex-start; }
+    .cores-acoes button { flex: 1; }
+}

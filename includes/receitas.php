@@ -127,13 +127,22 @@ function sincronizarVariantesDoProdutoSimples(PDO $pdo, int $produtoId): void {
     emTransacao($pdo, fn() => aplicarVariantesDesejadas($pdo, $produtoId, 0, $desejadas));
 }
 
+// Duas ou mais cores cujos pesos somam o peso do item: são partes da mesma peça.
+function pesosSaoPartes(array $cores, float $pesoItem): bool {
+    if (count($cores) < 2 || $pesoItem <= 0) return false;
+    return abs(array_sum(array_map(fn($c) => (float) $c['peso_gramas'], $cores)) - $pesoItem) <= 0.05;
+}
+
 // Cores do cadastro -> [nome da variante => composição].
 function variantesDesejadas(PDO $pdo, array $cores, float $pesoItem, string $modo, int $produtoId, int $pecaId): array {
     if (!$cores) return [];
+    // Cadastro antigo: os pesos das cores eram partes do peso da peça. Como opções, cada cor
+    // gasta a peça inteira.
+    $partes = pesosSaoPartes($cores, $pesoItem);
     $linha = fn($c) => [
         'cor' => trim((string) $c['cor']),
         'material' => $c['material'] ?? null,
-        'gramas' => (float) $c['peso_gramas'] > 0 ? (float) $c['peso_gramas'] : $pesoItem,
+        'gramas' => !$partes && (float) $c['peso_gramas'] > 0 ? (float) $c['peso_gramas'] : $pesoItem,
     ];
     if ($modo === 'composicao') {
         // Uma variante só. O nome é o que a tela guiada definiu (a variante com cor

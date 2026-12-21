@@ -14,6 +14,7 @@ caso('recusa banco que não termina em _teste', function () {
 });
 
 $pdo = bancoDeTeste();
+recriaBanco($pdo); // o banco pode estar vazio
 
 caso('recria o banco limpo com as tabelas do schema', function () use ($pdo) {
     criaProduto($pdo); // sujeira que precisa sumir

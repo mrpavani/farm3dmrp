@@ -15,6 +15,8 @@ require_once __DIR__ . '/estoque_base.php';
 require_once __DIR__ . '/receitas.php';
 require_once __DIR__ . '/reservas.php';
 require_once __DIR__ . '/producao.php';
+require_once __DIR__ . '/ficha.php';
+require_once __DIR__ . '/fabrica.php';
 
 // Chave de comparação de cor: sem acento, minúscula, espaços simples.
 function chaveDeCor(string $cor): string {
@@ -82,6 +84,13 @@ function combinacaoDoItem(array $item, array $pecas): array {
     return $out;
 }
 
+// Cores ativas (com nome) já gravadas: [['id' =>, 'cor' =>], ...].
+function coresGravadas(PDO $pdo, int $produtoId, int $pecaId): array {
+    $st = $pdo->prepare("SELECT id, cor FROM estoque_variantes WHERE produto_id = :p AND peca_id = :pc AND cor <> '' AND ativo = 1 ORDER BY id");
+    $st->execute(['p' => $produtoId, 'pc' => $pecaId]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+
 // Grafia de exibição: a primeira vista de cada cor (sem acento/caixa).
 function registrarGrafia(array &$grafias, string $cor): string {
     $k = chaveDeCor($cor);
@@ -97,6 +106,11 @@ function propostaDeCores(PDO $pdo, int $produtoId): array {
     $pecas = pecasDoProduto($pdo, $produtoId);
     $composto = (bool) $pecas;
     $grafias = [];
+    // Já passou pela tela: mostra o que está gravado, não a sugestão
+    $coresSalvas = coresGravadas($pdo, $produtoId, 0);
+    $gravado = $composto
+        ? $coresSalvas && !array_filter($pecas, fn($p) => $p['modo_cores'] === null)
+        : $prod['modo_cores'] !== null;
 
     $st = $pdo->prepare('SELECT pi.*, pe.status, pe.tipo AS pedido_tipo, pe.id AS pid, c.nome AS cliente
         FROM pedido_itens pi JOIN pedidos pe ON pe.id = pi.pedido_id LEFT JOIN clientes c ON c.id = pe.cliente_id
@@ -129,24 +143,32 @@ function propostaDeCores(PDO $pdo, int $produtoId): array {
     foreach ($pecas as $p) {
         $lista = [];
         foreach ($p['cores'] as $c) {
-            $lista[chaveDeCor($c['cor'])] ??= ['cor' => registrarGrafia($grafias, trim($c['cor'])),
-                'peso_gramas' => (float) $c['peso_gramas'] > 0 ? (float) $c['peso_gramas'] : $p['peso_gramas'], 'origem' => 'cadastro'];
-        }
-        foreach (array_keys($coresPedidasPeca[$p['id']] ?? []) as $k) {
-            $lista[$k] ??= ['cor' => $grafias[$k], 'peso_gramas' => $p['peso_gramas'], 'origem' => 'pedidos'];
+            $lista[chaveDeCor($c['cor'])] ??= ['cor' => $gravado ? trim($c['cor']) : registrarGrafia($grafias, trim($c['cor'])),
+                'peso_gramas' => (float) $c['peso_gramas'] > 0 ? (float) $c['peso_gramas'] : $p['peso_gramas'], 'origem' => 'cadastro',
+                'material' => $c['material'] ?? null];
         }
         $pedidas = array_keys($coresPedidasPeca[$p['id']] ?? []);
         $primeiraDoCadastro = $p['cores'] ? chaveDeCor($p['cores'][0]['cor']) : null;
         $escolhida = count($pedidas) > 1 || (count($pedidas) === 1 && $pedidas[0] !== $primeiraDoCadastro);
-        $modo = $p['modo_cores'] ?? ((count($p['cores']) > 1 && !$escolhida) ? 'composicao' : 'variantes');
-        $pecasOut[] = ['peca_id' => $p['id'], 'nome' => $p['nome'], 'quantidade' => $p['quantidade'], 'modo_proposto' => $modo,
+        $partes = pesosSaoPartes($p['cores'], $p['peso_gramas']);
+        $modo = $p['modo_cores'] ?? (($partes || (count($p['cores']) > 1 && !$escolhida)) ? 'composicao' : 'variantes');
+        if ($p['modo_cores'] === null && $modo === 'variantes') {
+            foreach ($pedidas as $k) $lista[$k] ??= ['cor' => $grafias[$k], 'peso_gramas' => $p['peso_gramas'], 'origem' => 'pedidos', 'material' => null];
+        }
+        $nomeComp = null;
+        if ($modo === 'composicao') {
+            $nomeComp = ($p['modo_cores'] === 'composicao' ? (coresGravadas($pdo, $produtoId, $p['id'])[0]['cor'] ?? null) : null)
+                ?? implode(' + ', array_column($lista, 'cor'));
+        }
+        $pecasOut[] = ['peca_id' => $p['id'], 'nome' => $p['nome'], 'quantidade' => $p['quantidade'], 'peso_gramas' => $p['peso_gramas'],
+            'modo_proposto' => $modo, 'nome_composicao' => $nomeComp,
             'cores' => array_values($lista), 'cores_vazias' => !$lista];
     }
     $porPeca = array_column($pecasOut, null, 'peca_id');
     // Cor (nome da variante) de uma peça: na composição, o nome das cores juntas
     $corDaPeca = function (int $pecaId, ?string $pedida) use ($porPeca): string {
         $pc = $porPeca[$pecaId];
-        if ($pc['modo_proposto'] === 'composicao') return implode(' + ', array_column($pc['cores'], 'cor'));
+        if ($pc['modo_proposto'] === 'composicao') return (string) $pc['nome_composicao'];
         if ($pedida !== null) return $pedida;
         return $pc['cores'][0]['cor'] ?? '';
     };
@@ -201,10 +223,23 @@ function propostaDeCores(PDO $pdo, int $produtoId): array {
         $cores = $nomes ? [chaveDeCor(implode(' + ', $nomes)) => ['nome' => implode(' + ', $nomes), 'origem' => 'produto_cores', 'vezes_pedida' => 0]] : [];
     }
 
-    // Receita proposta: a combinação mais pedida de cada cor; a peça que faltar, a cor de mesmo nome ou a 1ª
+    if ($gravado) {
+        $cores = [];
+        foreach ($coresSalvas as $c) {
+            $k = chaveDeCor($c['cor']);
+            $cores[$k] = ['nome' => $c['cor'], 'origem' => 'gravado', 'vezes_pedida' => $vezes[$k] ?? 0];
+        }
+    }
+
+    // Receita: a gravada; senão a combinação mais pedida de cada cor; a peça que faltar, a cor de mesmo nome ou a 1ª
     $receitas = [];
     if ($composto) {
         foreach ($cores as $k => $c) {
+            if ($gravado && ($v = varianteDe($pdo, $produtoId, 0, $c['nome'])) && ($salva = receitaDaCor($pdo, $v['id']))) {
+                $receitas[] = ['cor_produto' => $c['nome'], 'linhas' => array_map(
+                    fn($l) => ['peca_id' => $l['peca_id'], 'cor' => $l['cor'], 'quantidade' => $l['quantidade']], $salva)];
+                continue;
+            }
             $norm = [];
             if (!empty($combos[$k])) {
                 uasort($combos[$k], fn($a, $b) => $b[0] <=> $a[0]);
@@ -241,10 +276,13 @@ function propostaDeCores(PDO $pdo, int $produtoId): array {
         if ($composto && $cb['pecas']) {
             $norm = $normalizar($cb);
             $k = chaveDeCor($norm[$pecas[0]['id']]);
+            if (!isset($cores[$k]) && count($cores) === 1) $k = array_key_first($cores);
             if (isset($cores[$k])) {
                 $proposta = $cores[$k]['nome'];
-                foreach ($receitaPorCor[$k] ?? [] as $l) {
-                    if (isset($cb['pecas'][$l['peca_id']]) && chaveDeCor($norm[$l['peca_id']]) !== chaveDeCor($l['cor'])) $troca = true;
+                $naReceita = [];
+                foreach ($receitaPorCor[$k] ?? [] as $l) $naReceita[$l['peca_id']][] = chaveDeCor($l['cor']);
+                foreach (array_keys($cb['pecas']) as $pid) {
+                    if (!in_array(chaveDeCor($norm[$pid]), $naReceita[$pid] ?? [], true)) $troca = true;
                 }
             }
         } elseif (!$composto && $cb['produto'] !== null && isset($cores[chaveDeCor($cb['produto'])])) {
@@ -262,6 +300,7 @@ function propostaDeCores(PDO $pdo, int $produtoId): array {
 
     return [
         'produto_id' => $produtoId, 'nome' => $prod['nome'], 'tipo' => $composto ? 'composto' : 'simples',
+        'gravado' => (bool) $gravado,
         'modo_produto' => $modoProduto,
         'cores_produto' => array_values($cores),
         'pecas' => $pecasOut,
@@ -346,6 +385,8 @@ function acertarListaDeCores(PDO $pdo, string $tabela, string $fk, int $id, arra
     foreach ($cores as $c) {
         $cor = trim((string) $c['cor']);
         $k = chaveDeCor($cor);
+        $antiga = chaveDeCor((string) ($c['cor_antiga'] ?? ''));
+        if (!isset($atuais[$k]) && $antiga !== '' && isset($atuais[$antiga])) $k = $antiga; // renomeada: mesma linha
         $material = isset($c['material']) && trim((string) $c['material']) !== '' ? trim((string) $c['material']) : null;
         if (isset($atuais[$k])) {
             $pdo->prepare("UPDATE `$tabela` SET cor = :c, material = COALESCE(:m, material) WHERE id = :id")
@@ -374,14 +415,49 @@ function guardarHex(PDO $pdo, int $produtoId, int $pecaId, array $cores): void {
     }
 }
 
-// $b = {produto_id, modo_produto?, cores_produto: [{cor, cor_hex?, material?}],
-//       pecas: [{peca_id, modo_cores, nome_composicao?, cores: [{cor, cor_hex?, material?}]}],
+// Antes de acertar as variantes: cor renomeada leva o estoque junto; cor que sai do cadastro
+// devolve o livre ao "Sem cor definida" (a peça continua na prateleira, só falta dizer a cor).
+function prepararVariantes(PDO $pdo, int $produtoId, int $pecaId, array $cores): void {
+    foreach ($cores as $c) {
+        $nova = trim((string) $c['cor']);
+        $antiga = trim((string) ($c['cor_antiga'] ?? ''));
+        if ($antiga === '' || $antiga === $nova) continue;
+        if (chaveDeCor($antiga) === chaveDeCor($nova)) {
+            $v = varianteDe($pdo, $produtoId, $pecaId, $antiga);
+            if ($v) $pdo->prepare('UPDATE estoque_variantes SET cor = :c WHERE id = :id')->execute(['c' => $nova, 'id' => $v['id']]);
+        } else {
+            renomearCorDoItem($pdo, $produtoId, $pecaId, $antiga, $nova);
+        }
+    }
+    $ficam = array_map(fn($c) => chaveDeCor((string) $c['cor']), $cores);
+    foreach (coresGravadas($pdo, $produtoId, $pecaId) as $v) {
+        if (in_array(chaveDeCor($v['cor']), $ficam, true)) continue;
+        $livre = saldo($pdo, (int) $v['id'], 'livre');
+        if ($livre <= 0) continue;
+        $semCor = varianteDe($pdo, $produtoId, $pecaId, '', true);
+        $ctx = ['observacoes' => "Cor {$v['cor']} saiu do cadastro: voltou para Sem cor definida"];
+        moverVarios($pdo, [
+            ['variante_id' => (int) $v['id'], 'de' => ['livre', ''], 'para' => null, 'qtd' => $livre, 'motivo' => 'cor_definida', 'ctx' => $ctx],
+            ['variante_id' => $semCor['id'], 'de' => null, 'para' => ['livre', ''], 'qtd' => $livre, 'motivo' => 'cor_definida', 'ctx' => $ctx],
+        ]);
+    }
+}
+
+// Composição: uma variante só, com um nome. Renomear a composição também leva o estoque.
+function coresDaComposicao(PDO $pdo, int $produtoId, int $pecaId, ?string $modoAntigo, string $nome): array {
+    $atuais = coresGravadas($pdo, $produtoId, $pecaId);
+    return [['cor' => $nome, 'cor_antiga' => $modoAntigo === 'composicao' && count($atuais) === 1 ? $atuais[0]['cor'] : '']];
+}
+
+// $b = {produto_id, modo_produto?, cores_produto: [{cor, cor_antiga?, cor_hex?, material?}],
+//       pecas: [{peca_id, modo_cores, nome_composicao?, cores: [{cor, cor_antiga?, cor_hex?, material?}]}],
 //       receitas: [{cor_produto, linhas: [{peca_id, cor, quantidade}]}]}
 function salvarCoresGuiado(PDO $pdo, array $b): void {
     $produtoId = (int) ($b['produto_id'] ?? 0);
-    $st = $pdo->prepare('SELECT id, nome FROM produtos WHERE id = :id');
+    $st = $pdo->prepare('SELECT id, nome, modo_cores FROM produtos WHERE id = :id');
     $st->execute(['id' => $produtoId]);
-    if (!$st->fetch()) throw new Exception('Produto não encontrado.');
+    $prod = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$prod) throw new Exception('Produto não encontrado.');
     $pecas = array_column(pecasDoProduto($pdo, $produtoId), null, 'id');
     $limpar = fn($lista) => array_values(array_filter(is_array($lista) ? $lista : [], fn($c) => is_array($c)));
     $coresProduto = array_values(array_filter($limpar($b['cores_produto'] ?? []), fn($c) => corDeCadastroValida($c['cor'] ?? '')));
@@ -400,19 +476,28 @@ function salvarCoresGuiado(PDO $pdo, array $b): void {
     }
     if ($pecas && !$coresProduto) throw new Exception('Informe ao menos uma cor do produto.');
 
-    emTransacao($pdo, function () use ($pdo, $produtoId, $pecas, $pecasB, $coresProduto, $b) {
+    // Nomes repetidos (com ou sem acento) juntariam estoques sem ninguém ver
+    $semRepetir = function (array $cores, string $onde): void {
+        $chaves = array_map(fn($c) => chaveDeCor((string) $c['cor']), $cores);
+        if (count($chaves) !== count(array_unique($chaves))) throw new Exception("$onde: há uma cor repetida.");
+    };
+    $semRepetir($coresProduto, 'Cores do produto');
+    foreach ($pecasB as $pid => $pb) $semRepetir($pb['cores'], $pecas[$pid]['nome']);
+
+    emTransacao($pdo, function () use ($pdo, $produtoId, $prod, $pecas, $pecasB, $coresProduto, $b) {
         if ($pecas) {
             foreach ($pecasB as $pid => $pb) {
+                $nomeComp = $pb['nome_composicao'] !== '' ? $pb['nome_composicao'] : implode(' + ', array_map(fn($c) => trim($c['cor']), $pb['cores']));
+                prepararVariantes($pdo, $produtoId, $pid, $pb['modo'] === 'composicao'
+                    ? coresDaComposicao($pdo, $produtoId, $pid, $pecas[$pid]['modo_cores'], $nomeComp) : $pb['cores']);
                 acertarListaDeCores($pdo, 'produto_pecas_cores', 'peca_id', $pid, $pb['cores']);
                 $pdo->prepare('UPDATE produto_pecas SET modo_cores = :m WHERE id = :id')->execute(['m' => $pb['modo'], 'id' => $pid]);
-                if ($pb['modo'] === 'composicao') {
-                    $nome = $pb['nome_composicao'] !== '' ? $pb['nome_composicao'] : implode(' + ', array_map(fn($c) => trim($c['cor']), $pb['cores']));
-                    definirNomeDaComposicao($pdo, $produtoId, $pid, $nome);
-                }
+                if ($pb['modo'] === 'composicao') definirNomeDaComposicao($pdo, $produtoId, $pid, $nomeComp);
                 sincronizarVariantesDaPeca($pdo, $pid);
                 guardarHex($pdo, $produtoId, $pid, $pb['cores']);
             }
             // Cores do produto composto: variantes sem composição própria (o filamento vem das peças)
+            prepararVariantes($pdo, $produtoId, 0, $coresProduto);
             acertarListaDeCores($pdo, 'produto_cores', 'produto_id', $produtoId, $coresProduto);
             $desejadas = [];
             foreach ($coresProduto as $c) $desejadas[trim($c['cor'])] = [];
@@ -434,11 +519,13 @@ function salvarCoresGuiado(PDO $pdo, array $b): void {
             }
         } else {
             $modo = ($b['modo_produto'] ?? 'variantes') === 'composicao' ? 'composicao' : 'variantes';
+            $nomeComp = trim((string) ($b['nome_composicao'] ?? '')) ?: implode(' + ', array_map(fn($c) => trim($c['cor']), $coresProduto));
+            prepararVariantes($pdo, $produtoId, 0, $modo === 'composicao' && $coresProduto
+                ? coresDaComposicao($pdo, $produtoId, 0, $prod['modo_cores'], $nomeComp) : $coresProduto);
             acertarListaDeCores($pdo, 'produto_cores', 'produto_id', $produtoId, $coresProduto);
             $pdo->prepare('UPDATE produtos SET modo_cores = :m WHERE id = :id')->execute(['m' => $modo, 'id' => $produtoId]);
             if ($modo === 'composicao' && $coresProduto) {
-                definirNomeDaComposicao($pdo, $produtoId, 0, trim((string) ($b['nome_composicao'] ?? ''))
-                    ?: implode(' + ', array_map(fn($c) => trim($c['cor']), $coresProduto)));
+                definirNomeDaComposicao($pdo, $produtoId, 0, $nomeComp);
             }
             sincronizarVariantesDoProdutoSimples($pdo, $produtoId);
             guardarHex($pdo, $produtoId, 0, $coresProduto);
@@ -477,9 +564,42 @@ function contarCor(PDO $pdo, int $varianteId, int $qtd, ?int $usuarioId): array 
     return ['variante' => $v['nome'], 'livre' => saldo($pdo, $varianteId, 'livre'), 'sem_cor' => saldo($pdo, $semCor['id'], 'livre')];
 }
 
+// Contagem de várias cores de uma vez: passa tudo ou nada.
+function contarCores(PDO $pdo, array $contagens, ?int $usuarioId): array {
+    return emTransacao($pdo, function () use ($pdo, $contagens, $usuarioId) {
+        $out = [];
+        foreach ($contagens as $c) $out[] = contarCor($pdo, (int) ($c['variante_id'] ?? 0), (int) ($c['quantidade'] ?? 0), $usuarioId);
+        if (!$out) throw new Exception('Informe quantas unidades foram contadas.');
+        return $out;
+    });
+}
+
 // ------------------------------------------------------------------
 // Cor de um item em andamento
 // ------------------------------------------------------------------
+
+// Receita própria do item quando o que o cliente pediu foge da receita da cor escolhida
+// (null = é igual, sem troca). Peça em composição não entra: o texto antigo só trazia a 1ª cor.
+function receitaDaCombinacao(PDO $pdo, int $pedidoItemId, int $produtoVarianteId): ?array {
+    $it = itemDoPedido($pdo, $pedidoItemId);
+    $pecas = pecasDoProduto($pdo, (int) $it['produto_id']);
+    $cb = combinacaoDoItem($it, $pecas);
+    $porPeca = [];
+    foreach (receitaDaCor($pdo, $produtoVarianteId) as $l) $porPeca[$l['peca_id']][] = $l;
+    if (!$porPeca) return null;
+    $mudou = false;
+    foreach ($pecas as $p) {
+        $pedida = $cb['pecas'][$p['id']] ?? null;
+        if ($pedida === null || $p['modo_cores'] === 'composicao') continue;
+        if (in_array(chaveDeCor($pedida), array_map(fn($l) => chaveDeCor($l['cor']), $porPeca[$p['id']] ?? []), true)) continue;
+        $v = varianteDe($pdo, (int) $it['produto_id'], $p['id'], $pedida);
+        if (!$v || !$v['ativo']) throw new Exception("O pedido usa {$p['nome']} $pedida, mas essa cor não está nas cores da peça. Acrescente a cor em Peças.");
+        $porPeca[$p['id']] = [['peca_variante_id' => $v['id'], 'quantidade' => $p['quantidade']]];
+        $mudou = true;
+    }
+    if (!$mudou) return null;
+    return array_map(fn($l) => ['peca_variante_id' => $l['peca_variante_id'], 'quantidade' => $l['quantidade']], array_merge(...array_values($porPeca)));
+}
 
 // Grava a cor do produto no item e, se vier, a receita própria (troca pontual). A reserva que
 // estava na "Sem cor definida" para este item passa para a cor (o produto para a cor do
@@ -538,12 +658,20 @@ function filaParaReservar(PDO $pdo): array {
     $st = $pdo->query("SELECT v.id FROM estoque_variantes v JOIN estoque_saldos s ON s.variante_id = v.id
         WHERE v.peca_id = 0 AND v.cor <> '' AND s.`local` = 'livre' AND s.quantidade > 0 ORDER BY v.produto_id, v.cor");
     $cli = $pdo->prepare('SELECT c.nome FROM pedidos pe LEFT JOIN clientes c ON c.id = pe.cliente_id WHERE pe.id = :id');
+    $pecasDaReceita = function (array $linhas): array {
+        $q = array_column($linhas, 'quantidade', 'peca_variante_id');
+        ksort($q);
+        return $q;
+    };
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $vid) {
         $espera = prioridadeDosItens($pdo, (int) $vid, 'produto');
         if (!$espera) continue;
+        $padrao = $pecasDaReceita(receitaDaCor($pdo, (int) $vid));
         foreach ($espera as &$e) {
             $cli->execute(['id' => $e['pedido_id']]);
             $e['cliente'] = $cli->fetchColumn() ?: null;
+            // Receita do pedido diferente da receita da cor: a unidade pronta pode não servir
+            $e['tem_troca'] = $pecasDaReceita(receitaDoItem($pdo, $e['pedido_item_id'])) != $padrao;
         }
         unset($e);
         $v = varianteSalva($pdo, (int) $vid);
@@ -551,4 +679,32 @@ function filaParaReservar(PDO $pdo): array {
             'livre' => saldo($pdo, (int) $vid, 'livre'), 'espera' => $espera];
     }
     return $out;
+}
+
+// Tudo que a tela "Cores e contagem" mostra de um produto: a proposta (ou o gravado) mais as
+// variantes com saldo, cada cor com a bolinha.
+function telaDoProduto(PDO $pdo, int $produtoId): array {
+    $p = propostaDeCores($pdo, $produtoId);
+    $hex = function (int $pecaId, string $cor) use ($pdo, $produtoId): ?string {
+        $st = $pdo->prepare('SELECT cor_hex FROM estoque_variantes WHERE produto_id = :p AND peca_id = :pc AND cor = :c');
+        $st->execute(['p' => $produtoId, 'pc' => $pecaId, 'c' => $cor]);
+        return $st->fetchColumn() ?: corHexDoFilamento($pdo, $cor);
+    };
+    foreach ($p['cores_produto'] as &$c) $c['cor_hex'] = $hex(0, $c['nome']);
+    unset($c);
+    foreach ($p['pecas'] as &$pc) {
+        foreach ($pc['cores'] as &$c) $c['cor_hex'] = $hex($pc['peca_id'], $c['cor']);
+        unset($c);
+    }
+    unset($pc);
+    if ($p['tipo'] === 'simples') {
+        // Cores do cadastro (na composição, as que formam o produto) com material
+        $st = $pdo->prepare('SELECT cor, material, peso_gramas FROM produto_cores WHERE produto_id = :p ORDER BY id');
+        $st->execute(['p' => $produtoId]);
+        $p['cores_cadastro'] = array_values(array_map(
+            fn($c) => ['cor' => trim($c['cor']), 'material' => $c['material'], 'peso_gramas' => (float) $c['peso_gramas'], 'cor_hex' => $hex(0, trim($c['cor']))],
+            array_filter($st->fetchAll(PDO::FETCH_ASSOC), fn($c) => corDeCadastroValida($c['cor']))));
+    }
+    $p['variantes'] = array_values(array_filter(variantesEReceitasDoProduto($pdo, $produtoId)['variantes'], fn($v) => $v['ativo']));
+    return $p;
 }

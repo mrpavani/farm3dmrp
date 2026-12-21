@@ -189,6 +189,84 @@ caso('definir item move a reserva Sem cor do item para a cor', function () use (
     semFalhas($pdo);
 });
 
+caso('pesos que somam o peso da peça propõem composição, mesmo com pedidos variados', function () use ($pdo) {
+    cenario($pdo);
+    $cg = criaProduto($pdo, ['nome' => 'Cogumelo', 'tipo' => 'composto']);
+    $t = criaPeca($pdo, $cg, ['nome' => 'Topo', 'peso_gramas' => 93.6, 'cores' => [['cor' => 'Branco', 'peso_gramas' => 39.06], ['cor' => 'Vermelho', 'peso_gramas' => 54.54]]]);
+    criaPedido($pdo, ['status' => 'entregue', 'itens' => [
+        ['produto_id' => $cg, 'cor_variacao' => 'Topo: Vermelho', 'quantidade' => 1, 'quantidade_produzida' => 1],
+        ['produto_id' => $cg, 'cor_variacao' => 'Topo: Azul', 'quantidade' => 1, 'quantidade_produzida' => 1]]]);
+    $p = propostaDeCores($pdo, $cg);
+    igual('composicao', $p['pecas'][0]['modo_proposto']);
+    igual(['Branco', 'Vermelho'], array_column($p['pecas'][0]['cores'], 'cor'), 'só as cores do cadastro');
+    // Se o dono disser que são opções, cada cor gasta o peso inteiro da peça
+    salvarCoresGuiado($pdo, ['produto_id' => $cg, 'cores_produto' => [['cor' => 'Vermelho']],
+        'pecas' => [['peca_id' => $t, 'modo_cores' => 'variantes', 'cores' => [['cor' => 'Branco'], ['cor' => 'Vermelho']]]],
+        'receitas' => [['cor_produto' => 'Vermelho', 'linhas' => [['peca_id' => $t, 'cor' => 'Vermelho', 'quantidade' => 1]]]]]);
+    igual([93.6], array_column(composicaoDaVariante($pdo, varianteDe($pdo, $cg, $t, 'Vermelho')['id']), 'gramas'));
+});
+
+caso('reabrir mostra o que foi gravado, não a sugestão', function () use ($pdo) {
+    $c = cenario($pdo);
+    salvarCoresGuiado($pdo, ['produto_id' => $c['placa'], 'cores_produto' => [['cor' => 'Pink']],
+        'pecas' => [['peca_id' => $c['pPlaca'], 'modo_cores' => 'variantes', 'cores' => [['cor' => 'Rosa']]],
+                    ['peca_id' => $c['pParaf'], 'modo_cores' => 'variantes', 'cores' => [['cor' => 'Vermelho'], ['cor' => 'Verde']]]],
+        'receitas' => [['cor_produto' => 'Pink', 'linhas' => [['peca_id' => $c['pPlaca'], 'cor' => 'Rosa', 'quantidade' => 1],
+            ['peca_id' => $c['pParaf'], 'cor' => 'Vermelho', 'quantidade' => 2], ['peca_id' => $c['pParaf'], 'cor' => 'Verde', 'quantidade' => 2]]]]]);
+    $p = propostaDeCores($pdo, $c['placa']);
+    igual(true, $p['gravado']);
+    igual(['Pink'], array_column($p['cores_produto'], 'nome'));
+    igual(['Rosa'], array_column($p['pecas'][0]['cores'], 'cor'));
+    igual([1, 2, 2], array_column($p['receitas_propostas'][0]['linhas'], 'quantidade'));
+    igual('Pink', $p['itens_em_andamento'][0]['cor_proposta'], 'uma cor só: é ela');
+    igual(false, $p['itens_em_andamento'][0]['precisa_troca'], 'Vermelho já está na receita');
+});
+
+caso('renomear cor contada leva o estoque; tirar cor contada devolve ao Sem cor', function () use ($pdo) {
+    $c = cenario($pdo);
+    salvarDaProposta($pdo, $c['placa']);
+    $verm = varianteDe($pdo, $c['placa'], $c['pParaf'], 'Vermelho')['id'];
+    $verde = varianteDe($pdo, $c['placa'], $c['pParaf'], 'Verde')['id'];
+    contarCores($pdo, [['variante_id' => $verm, 'quantidade' => 6], ['variante_id' => $verde, 'quantidade' => 3]], null);
+    salvarCoresGuiado($pdo, ['produto_id' => $c['placa'], 'cores_produto' => [['cor' => 'Rosa']],
+        'pecas' => [['peca_id' => $c['pPlaca'], 'modo_cores' => 'variantes', 'cores' => [['cor' => 'Rosa']]],
+                    ['peca_id' => $c['pParaf'], 'modo_cores' => 'variantes', 'cores' => [['cor' => 'Vinho', 'cor_antiga' => 'Vermelho']]]],
+        'receitas' => [['cor_produto' => 'Rosa', 'linhas' => [['peca_id' => $c['pPlaca'], 'cor' => 'Rosa', 'quantidade' => 1],
+            ['peca_id' => $c['pParaf'], 'cor' => 'Vinho', 'quantidade' => 4]]]]]);
+    igual($verm, varianteDe($pdo, $c['placa'], $c['pParaf'], 'Vinho')['id'], 'mesma variante, nome novo');
+    igual(6, saldo($pdo, $verm, 'livre'));
+    igual(0, saldo($pdo, $verde, 'livre'));
+    igual(4, saldo($pdo, $c['semCorParaf'], 'livre'), '1 que restava + 3 verdes');
+    igual(3.0, (float) $pdo->query("SELECT peso_gramas FROM produto_pecas_cores WHERE peca_id = {$c['pParaf']}")->fetchColumn(), 'peso continua');
+    semFalhas($pdo);
+});
+
+caso('contagem de várias cores passa inteira ou não passa', function () use ($pdo) {
+    $c = cenario($pdo);
+    salvarDaProposta($pdo, $c['placa']);
+    $verm = varianteDe($pdo, $c['placa'], $c['pParaf'], 'Vermelho')['id'];
+    $verde = varianteDe($pdo, $c['placa'], $c['pParaf'], 'Verde')['id'];
+    $recusou = false;
+    try {
+        contarCores($pdo, [['variante_id' => $verm, 'quantidade' => 6], ['variante_id' => $verde, 'quantidade' => 5]], null);
+    } catch (Exception $e) {
+        $recusou = true;
+    }
+    verdadeiro($recusou, 'deveria recusar');
+    igual(0, saldo($pdo, $verm, 'livre'));
+    igual(10, saldo($pdo, $c['semCorParaf'], 'livre'));
+});
+
+caso('definir item pela combinação do pedido grava a troca', function () use ($pdo) {
+    $c = cenario($pdo);
+    salvarDaProposta($pdo, $c['placa']);
+    $rosa = varianteDe($pdo, $c['placa'], 0, 'Rosa')['id'];
+    definirCorDoItem($pdo, $c['itens'][1], $rosa, receitaDaCombinacao($pdo, $c['itens'][1], $rosa), null);
+    igual(['Placa Rosa', 'Parafuso Verde'], array_column(receitaDoItem($pdo, $c['itens'][1]), 'nome'));
+    igual(null, receitaDaCombinacao($pdo, $c['itens'][0], $rosa), 'igual à receita: sem troca');
+    semFalhas($pdo);
+});
+
 caso('fila só mostra quem espera; nada é reservado sozinho', function () use ($pdo) {
     $c = cenario($pdo);
     salvarDaProposta($pdo, $c['placa']);
@@ -200,8 +278,13 @@ caso('fila só mostra quem espera; nada é reservado sozinho', function () use (
     $linha = array_values(array_filter($fila, fn($f) => $f['variante_id'] === $rosa))[0];
     igual(2, $linha['livre']);
     igual([$c['itens'][0]], array_column($linha['espera'], 'pedido_item_id'));
+    igual(false, $linha['espera'][0]['tem_troca']);
     igual($antes, $pdo->query('SELECT COUNT(*) FROM estoque_livro')->fetchColumn(), 'nada gravado');
     igual(0, saldo($pdo, $rosa, 'reservado_pedido', (string) $c['itens'][0]));
+    // O item com Parafuso Verde aparece avisado: a unidade pronta pode não servir
+    definirCorDoItem($pdo, $c['itens'][1], $rosa, receitaDaCombinacao($pdo, $c['itens'][1], $rosa), null);
+    $linha = array_values(array_filter(filaParaReservar($pdo), fn($f) => $f['variante_id'] === $rosa))[0];
+    igual([$c['itens'][0] => false, $c['itens'][1] => true], array_column($linha['espera'], 'tem_troca', 'pedido_item_id'));
     semFalhas($pdo);
 });
 

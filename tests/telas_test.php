@@ -102,6 +102,21 @@ try {
         verdadeiro(str_contains($f['texto'], 'Cor: <b>Rosa</b>'), 'cor do produto');
     });
 
+    caso('cores.php responde, está no menu e não tem reserva automática', function () use ($srv, $pdo) {
+        verdadeiro(!str_contains(pedeApi($srv, 'GET', 'cores.php')['texto'], 'class="nav-selo"'), 'tudo pronto: sem selo');
+        $vaso = criaProduto($pdo, ['nome' => 'Vaso', 'tipo' => 'composto']);
+        criaPeca($pdo, $vaso, ['nome' => 'Corpo', 'quantidade' => 1, 'peso_gramas' => 10, 'modo_cores' => null, 'cores' => [['cor' => 'Azul', 'peso_gramas' => 10]]]);
+        $r = pedeApi($srv, 'GET', 'cores.php');
+        igual(200, $r['status']);
+        verdadeiro(str_contains($r['texto'], '<h1 id="tituloPagina">Cores e contagem</h1>'), 'título');
+        verdadeiro(str_contains($r['texto'], 'href="cores.php"'), 'item do menu');
+        verdadeiro((bool) preg_match('#class="nav-selo"[^>]*>\d+<#', $r['texto']), 'selo de produtos faltando');
+        $js = pedeApi($srv, 'GET', 'assets/js/cores.js')['texto'];
+        foreach (['salvar_cores', 'contar', 'inventario', 'definir_item'] as $a) verdadeiro(str_contains($js, "acao: '$a'"), $a);
+        verdadeiro(!str_contains($js, 'confirmar_reserva'), 'sem reserva automática');
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'assets/js/produtos.js')['texto'], 'cores.php?produto_id='), 'atalho em Produtos');
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');

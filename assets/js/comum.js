@@ -528,7 +528,7 @@ window.App = (() => {
         formatarTelefone, mascaraTelefone,
         obterCoresCadastradas, gerarOpcoesCoresHtml,
         alocarEstoqueItem, desalocarEstoqueItem, alocarEstoquePedidoRapido,
-        devolverAoLivre, trocarCorItem,
+        devolverAoLivre, trocarCorItem, janelaFormulario,
         STATUS, STATUS_ESTOQUE,
     };
 })();

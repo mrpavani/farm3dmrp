@@ -15,7 +15,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 try {
     if ($method === 'GET') {
-        if (!empty($_GET['produto_id'])) jsonResponse(propostaDeCores($pdo, (int) $_GET['produto_id']));
+        if (!empty($_GET['produto_id'])) jsonResponse(telaDoProduto($pdo, (int) $_GET['produto_id']));
         if (!empty($_GET['fila'])) jsonResponse(filaParaReservar($pdo));
         jsonResponse(progressoDasCores($pdo));
     }
@@ -25,8 +25,13 @@ try {
         switch ($b['acao'] ?? '') {
             case 'salvar_cores':
                 salvarCoresGuiado($pdo, $b);
-                jsonResponse(['ok' => true, 'mensagem' => 'Cores e receitas gravadas.', 'proposta' => propostaDeCores($pdo, (int) $b['produto_id'])]);
+                jsonResponse(['ok' => true, 'mensagem' => 'Cores e receitas gravadas.', 'proposta' => telaDoProduto($pdo, (int) $b['produto_id'])]);
             case 'contar':
+                if (is_array($b['contagens'] ?? null)) {
+                    $r = contarCores($pdo, $b['contagens'], $uid);
+                    jsonResponse(['ok' => true, 'contagens' => $r,
+                        'mensagem' => implode(' · ', array_map(fn($x) => "{$x['variante']}: {$x['livre']} livre(s)", $r))]);
+                }
                 $r = contarCor($pdo, (int) ($b['variante_id'] ?? 0), (int) ($b['quantidade'] ?? 0), $uid);
                 jsonResponse(['ok' => true, 'mensagem' => "{$r['variante']}: agora {$r['livre']} livre(s). Sem cor: {$r['sem_cor']}."] + $r);
             case 'inventario':
@@ -37,6 +42,9 @@ try {
                 jsonResponse(['ok' => true, 'mensagem' => "Saldo acertado para {$r['novo_saldo']}."] + $r);
             case 'definir_item':
                 $receita = is_array($b['receita'] ?? null) && $b['receita'] ? $b['receita'] : null;
+                if (!$receita && !empty($b['usar_combinacao'])) {
+                    $receita = receitaDaCombinacao($pdo, (int) ($b['pedido_item_id'] ?? 0), (int) ($b['produto_variante_id'] ?? 0));
+                }
                 definirCorDoItem($pdo, (int) ($b['pedido_item_id'] ?? 0), (int) ($b['produto_variante_id'] ?? 0), $receita, $uid);
                 jsonResponse(['ok' => true, 'mensagem' => 'Cor do item definida.']);
             default:

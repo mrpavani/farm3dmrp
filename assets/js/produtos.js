@@ -78,6 +78,7 @@ function renderizar() {
                     ${p.tipo === 'composto'
                         ? App.botaoIcone('ficha', 'Ficha Técnica & Montagem (Peças)', `abrirFicha(${p.id})`, 'primario')
                         : App.botaoIcone('editar', 'Editar Produto', `editar(${p.id})`, 'primario')}
+                    ${App.botaoIcone('paleta', 'Cores e receitas', `location.href='cores.php?produto_id=${p.id}'`)}
                     ${App.botaoIcone('custos', 'Custos & Formação de Preço de Venda', `abrirCustosProduto(${p.id})`, 'sucesso')}
                     ${p.tipo === 'composto'
                         ? App.botaoIcone('editar', 'Editar', `editar(${p.id})`)

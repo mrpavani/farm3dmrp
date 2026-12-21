@@ -19,6 +19,7 @@ $icones = [
     'produtos'  => '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
     'relatorio' => '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
     'usuarios'  => '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    'cores'     => '<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.5-.7-.5-1.1a1.6 1.6 0 0 1 1.7-1.7h2c3 0 5.6-2.5 5.6-5.6C22 6.5 17.5 2 12 2Z"/><path d="M7 12h.01M9 7.5h.01M14 6.5h.01M17.5 10h.01"/>',
     'filamento' => '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9"/><path d="M3 12a9 9 0 0 0 9 9"/>',
     'dashboard' => '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
     'sair'      => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
@@ -37,6 +38,7 @@ $menu = [
     'Cadastros' => [
         'clientes.php' => ['Clientes', 'clientes'],
         'produtos.php' => ['Produtos', 'produtos'],
+        'cores.php' => ['Cores e contagem', 'cores'],
         'filamentos.php' => ['Estoque Filamento', 'filamento'],
     ],
     'Gestão & Análise' => [
@@ -49,6 +51,16 @@ $menu = [
 ];
 if ($usuario['admin']) {
     $menu['Administração'] = ['usuarios.php' => ['Usuários', 'usuarios']];
+}
+
+// Selo do menu: produtos que ainda faltam em "Cores e contagem" (some quando acaba)
+$selosMenu = [];
+try {
+    require_once __DIR__ . '/cores.php';
+    $faltamCores = count(array_filter(progressoDasCores(getDB()), fn($p) => $p['situacao'] !== 'pronto'));
+    if ($faltamCores > 0) $selosMenu['cores.php'] = $faltamCores;
+} catch (Throwable $e) {
+    // Banco ainda sem a migração (migrate.php): o menu aparece sem o selo
 }
 
 // Iniciais para o avatar
@@ -79,7 +91,7 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1) . (count($partes) > 1 ? mb
             <div class="nav-secao"><?= e($secao) ?></div>
             <?php foreach ($itens as $arquivo => [$rotulo, $icone]): ?>
                 <a href="<?= $arquivo ?>"<?= $arquivo === $paginaAtual ? ' class="ativo" aria-current="page"' : '' ?>>
-                    <?= icone($icone, $icones) ?><span><?= e($rotulo) ?></span>
+                    <?= icone($icone, $icones) ?><span><?= e($rotulo) ?></span><?php if (isset($selosMenu[$arquivo])): ?><span class="nav-selo" title="Produtos faltando"><?= $selosMenu[$arquivo] ?></span><?php endif; ?>
                 </a>
             <?php endforeach; ?>
         <?php endforeach; ?>
