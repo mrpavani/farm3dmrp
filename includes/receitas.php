@@ -227,7 +227,7 @@ function quantidadesDaReceita(array $linhas): array {
 }
 
 // Grava a receita da cor e leva a mudança aos pedidos em andamento que seguiam a receita
-// antiga. Pedido com troca de cor própria fica como o cliente pediu.
+// antiga e ainda sem unidade pronta. Pedido com troca de cor própria fica como o cliente pediu.
 function trocarReceitaDaCor(PDO $pdo, int $produtoVarianteId, array $porVariante): void {
     emTransacao($pdo, function () use ($pdo, $produtoVarianteId, $porVariante) {
         $antiga = quantidadesDaReceita(receitaDaCor($pdo, $produtoVarianteId));
@@ -238,7 +238,7 @@ function trocarReceitaDaCor(PDO $pdo, int $produtoVarianteId, array $porVariante
         foreach ($porVariante as $v => $q) $ins->execute(['p' => $produtoVarianteId, 'v' => $v, 'q' => $q]);
         if (!$antiga) return;
         $st = $pdo->prepare("SELECT pi.id FROM pedido_itens pi JOIN pedidos pe ON pe.id = pi.pedido_id
-            WHERE pi.produto_variante_id = :v AND pe.status NOT IN ('entregue', 'cancelado')");
+            WHERE pi.produto_variante_id = :v AND pe.status NOT IN ('entregue', 'cancelado') AND pi.quantidade_produzida = 0");
         $st->execute(['v' => $produtoVarianteId]);
         $do = $pdo->prepare('SELECT peca_variante_id, quantidade FROM pedido_item_receita WHERE pedido_item_id = :i');
         foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $itemId) {

@@ -140,7 +140,6 @@ function alocarParaItem(PDO $pdo, int $pedidoItemId, ?int $qtd, ?int $usuarioId)
         if (!in_array($pedido['status'], STATUS_VIVOS, true)) {
             throw new Exception("Pedido {$pedido['status']} não pode receber estoque. Reabra-o primeiro.");
         }
-        if ($m = motivoSemEstoquePronto($pedido)) throw new Exception($m);
         $restante = (int) $item['quantidade'] - (int) $item['quantidade_produzida'];
         if ($restante <= 0) throw new Exception("O item \"{$item['produto_nome']}\" já está com a quantidade totalmente atendida.");
         $variante = varianteDoItem($pdo, $item);

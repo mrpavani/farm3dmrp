@@ -110,10 +110,11 @@ $resumo = consultar($pdo, "
         COALESCE(SUM(CASE WHEN p.status = 'cancelado' THEN pi.quantidade * pi.preco_unitario END), 0) AS valor_cancelado,
         COALESCE(SUM(CASE WHEN $pendente AND p.data_entrega_prometida < CURDATE() THEN $falta END), 0) AS itens_atrasados,
         COUNT(DISTINCT CASE WHEN $pendente AND p.data_entrega_prometida < CURDATE() THEN p.id END) AS pedidos_atrasados,
-        COALESCE(SUM(CASE WHEN $pendente AND p.data_entrega_prometida BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN $falta END), 0) AS itens_7dias
+        COALESCE(SUM(CASE WHEN $pendente AND p.data_entrega_prometida BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN $falta END), 0) AS itens_7dias,
+        COUNT(DISTINCT CASE WHEN p.status = 'aguardando_cliente' THEN p.id END) AS aguardando_cliente
     $baseSql
 ", $params)[0];
-$resumo['aguardando_cliente'] = contarAguardandoCliente($pdo);
+$resumo['aguardando_cliente'] = (int) $resumo['aguardando_cliente'];
 
 // ---------- Por produto: pedido x produzido x falta ----------
 $sqlMontavelProduto = sqlProdutoMontavel('prod.id');

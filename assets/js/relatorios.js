@@ -473,6 +473,7 @@ function renderPedidos(pedidos) {
     }
     const linhas = pedidos.map(p => {
         const cancelado = p.status === 'cancelado';
+        const aguardando = p.status === 'aguardando_cliente';
         const itens = (p.itens || []).map(i => `
             <tr class="linha-item-pedido">
                 <td></td>
@@ -487,19 +488,21 @@ function renderPedidos(pedidos) {
             <tr class="linha-pedido${cancelado ? ' cancelado' : ''}" onclick="alternarPedido(${p.id})">
                 <td><span class="seta" id="seta-${p.id}">▸</span> <a class="pedido-id" href="pedidos.php?editar=${p.id}" onclick="event.stopPropagation()">#${p.id}</a></td>
                 <td>${p.tipo === 'estoque' ? '<span class="destino-estoque">Estoque</span>' : esc(p.cliente_nome || '—')}
-                    ${cancelado ? '<span class="badge cancelado">Cancelado</span>' : ''}</td>
-                <td>${data(p.data_entrega_prometida)} ${cancelado ? '' : etiquetaDias(p.dias_para_entrega)}</td>
+                    ${cancelado ? '<span class="badge cancelado">Cancelado</span>' : ''}${aguardando ? '<span class="badge aguardando_cliente">Aguardando cliente</span>' : ''}</td>
+                <td>${data(p.data_entrega_prometida)} ${cancelado || aguardando ? '' : etiquetaDias(p.dias_para_entrega)}</td>
                 <td class="num">${fmtInt.format(p.itens_pedidos)}</td>
                 <td class="num">${fmtInt.format(p.itens_produzidos)}</td>
-                <td class="num">${Number(p.itens_falta) && !cancelado ? `<strong>${fmtInt.format(p.itens_falta)}</strong>` : '✓'}</td>
+                <td class="num">${Number(p.itens_falta) && !cancelado && !aguardando ? `<strong>${fmtInt.format(p.itens_falta)}</strong>` : '✓'}</td>
                 <td class="num"><strong>${fmtMoeda.format(p.valor_pedido)}</strong></td>
             </tr>
             <tbody class="itens-pedido" id="itens-${p.id}" hidden>${itens}</tbody>`;
     }).join('');
 
-    // O total ignora cancelados, para bater com os KPIs do topo.
-    const vivos = pedidos.filter(p => p.status !== 'cancelado');
-    const cancelados = pedidos.length - vivos.length;
+    // O total ignora cancelados e quem aguarda o cliente, para bater com os KPIs do topo.
+    const vivos = pedidos.filter(p => !['cancelado', 'aguardando_cliente'].includes(p.status));
+    const cancelados = pedidos.filter(p => p.status === 'cancelado').length;
+    const aguardandoFora = pedidos.filter(p => p.status === 'aguardando_cliente').length;
+    const foraDoTotal = [cancelados ? `${fmtInt.format(cancelados)} cancelado(s)` : '', aguardandoFora ? `${fmtInt.format(aguardandoFora)} aguardando o cliente` : ''].filter(Boolean).join(' e ');
     const tot = vivos.reduce((a, p) => ({
         pedidos: a.pedidos + Number(p.itens_pedidos),
         produzidos: a.produzidos + Number(p.itens_produzidos),
@@ -519,7 +522,7 @@ function renderPedidos(pedidos) {
             <tfoot>
                 <tr>
                     <td colspan="3"><strong>Total · ${fmtInt.format(vivos.length)} pedido(s)</strong>${
-                        cancelados ? ` <span class="vazio">(${fmtInt.format(cancelados)} cancelado(s) fora do total)</span>` : ''}</td>
+                        foraDoTotal ? ` <span class="vazio">(${foraDoTotal} fora do total)</span>` : ''}</td>
                     <td class="num"><strong>${fmtInt.format(tot.pedidos)}</strong></td>
                     <td class="num">${fmtInt.format(tot.produzidos)}</td>
                     <td class="num">${fmtInt.format(tot.falta)}</td>

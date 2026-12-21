@@ -479,6 +479,12 @@ if ($method === 'PUT') {
             }
             $varianteNova = null;
             if (!$mudouProduto) {
+                // Texto que é o nome exato de uma cor ativa (ex.: composição "Rosa + Azul") vale como escolha da cor
+                $textoCor = trim((string) ($item['cor_variacao'] ?? ''));
+                if (empty($item['produto_variante_id']) && $textoCor !== '') {
+                    $exata = varianteDe($pdo, $produtoId, 0, $textoCor);
+                    if ($exata && $exata['ativo']) $item['produto_variante_id'] = $exata['id'];
+                }
                 $semCor = (varianteSalva($pdo, (int) $atual['produto_variante_id'])['cor'] ?? '') === '';
                 if (mantemCorDoItem($atual, $item, $semCor)) {
                     $varianteNova = (int) $atual['produto_variante_id'];

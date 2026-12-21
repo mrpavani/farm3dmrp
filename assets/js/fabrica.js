@@ -67,7 +67,7 @@ function acoesPedido(p) {
     if (finalizado) {
         b.push(App.botaoIcone('reabrir', 'Reabrir', `mudarStatus(${p.id}, 'reabrir')`));
     } else {
-        const temEstoqueParaAlocar = !estoque && p.itens.some(i => {
+        const temEstoqueParaAlocar = !estoque && p.status !== 'aguardando_cliente' && p.origem !== 'encomenda' && p.itens.some(i => {
             const falta = Number(i.quantidade) - Number(i.quantidade_produzida || 0);
             const est = Number(i.produto_estoque || 0);
             return falta > 0 && est > 0;
@@ -164,6 +164,7 @@ function renderizarPedidos(pedidos) {
             const restante = i.quantidade - i.quantidade_produzida;
             let acao = '';
             if (restante <= 0) acao = '<span class="concluido">✓ Concluído</span>';
+            else if (p.status === 'aguardando_cliente') acao = '<span class="concluido" style="color:var(--warning)">Aguardando o cliente: aprove em Pedidos</span>';
             else if (!finalizado) acao = botaoProducao(i, restante, p.id, i.id, estoque);
             if (!finalizado && Number(i.reservado) > 0) {
                 acao += ` <button class="pequeno suave" onclick="devolverAoLivreFabrica(${p.id}, ${i.id})" title="Tirar da reserva: volta ao estoque livre ou passa para outro pedido">↩ Devolver ao livre (${Number(i.reservado)})</button>`;
