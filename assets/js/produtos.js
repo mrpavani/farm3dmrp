@@ -208,7 +208,8 @@ function recalcularFormacaoPreco(forcarAtualizarPreco = false) {
     const temEmb = $('prodTemEmbalagem')?.value === '1';
     const valorEmb = temEmb ? (parseFloat($('prodValorEmbalagem')?.value) || 0) : 0;
     const valorOutros = parseFloat($('prodValorOutros')?.value) || 0;
-    const margem = parseFloat($('prodMargemLucro')?.value) || 100;
+    const margemLida = parseFloat($('prodMargemLucro')?.value);
+    const margem = Number.isFinite(margemLida) ? margemLida : 100;
 
     const custoTotal = round2(custoFil + valorEmb + valorOutros);
     const valorMargem = round2(custoTotal * (margem / 100));
@@ -218,11 +219,21 @@ function recalcularFormacaoPreco(forcarAtualizarPreco = false) {
     if ($('prodResumoRapidoTotal')) $('prodResumoRapidoTotal').textContent = App.moeda(custoTotal);
     if ($('prodResumoRapidoMargem')) $('prodResumoRapidoMargem').textContent = `${margem}%`;
 
-    if (forcarAtualizarPreco || !precoManualCadastrado) {
+    // Opção 1A do dono: preço já definido só muda quando o usuário manda ("Usar sugerido").
+    if (!precoManualCadastrado) {
         if ($('prodPreco')) {
             $('prodPreco').value = precoSugerido > 0 ? precoSugerido.toFixed(2) : '0.00';
         }
     }
+    mostrarPrecoSugerido(precoSugerido);
+}
+
+function mostrarPrecoSugerido(sugerido) {
+    const caixa = $('prodPrecoSugeridoCaixa');
+    if (!caixa) return;
+    const atual = parseFloat($('prodPreco')?.value) || 0;
+    caixa.hidden = !(sugerido > 0) || Math.abs(sugerido - atual) < 0.005;
+    $('prodPrecoSugerido').textContent = App.moeda(sugerido);
 }
 
 async function abrirCustosProduto(id) {
@@ -602,7 +613,7 @@ function atualizarModoModalProduto() {
         }
     }
 
-    recalcularFormacaoPreco(temPecas ? true : false);
+    recalcularFormacaoPreco(false);
 }
 
 function renderizarCoresModalProduto() {
@@ -1913,7 +1924,7 @@ $('btnSalvarBOM')?.addEventListener('click', salvarBOM);
 
 // Listeners de precificação dinâmica
 $('prodPeso')?.addEventListener('input', () => recalcularFormacaoPreco(true));
-$('prodPreco')?.addEventListener('input', () => { precoManualCadastrado = true; });
+$('prodPreco')?.addEventListener('input', () => { precoManualCadastrado = true; recalcularFormacaoPreco(false); });
 $('prodCustoFilamento')?.addEventListener('input', () => { custoFilManual = true; recalcularFormacaoPreco(true); });
 $('prodTemEmbalagem')?.addEventListener('change', () => recalcularFormacaoPreco(true));
 $('prodValorEmbalagem')?.addEventListener('input', () => recalcularFormacaoPreco(true));

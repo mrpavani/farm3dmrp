@@ -211,6 +211,10 @@ require __DIR__ . '/includes/header.php';
                                 <span class="moeda">R$</span>
                                 <input type="number" id="prodPreco" class="com-moeda" min="0" step="0.01" placeholder="0,00" inputmode="decimal" required style="font-weight:700;font-size:15px;">
                             </div>
+                            <div id="prodPrecoSugeridoCaixa" hidden style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:var(--text-2);">
+                                <span>Sugerido pelo custo: <b id="prodPrecoSugerido">R$ 0,00</b></span>
+                                <button type="button" id="btnRecalcularPreco" class="secundario pequeno" title="Trocar o preço pelo sugerido (custo x margem)">Usar sugerido</button>
+                            </div>
                         </div>
                         <div style="display:flex;flex-direction:column;gap:6px;flex:1.8;min-width:240px;">
                             <div id="resumoRapidoCustos" style="font-size:12px;color:var(--text-2);line-height:1.4;">

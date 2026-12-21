@@ -535,13 +535,12 @@ if ($method === 'POST') {
             if ($pAtual) {
                 $vEmb = (float)($pAtual['valor_embalagem'] ?? 0);
                 $vOut = (float)($pAtual['valor_outros'] ?? 0);
-                $marg = (float)($pAtual['margem_lucro'] ?: 100.0);
+                $marg = $pAtual['margem_lucro'] === null ? 100.0 : (float) $pAtual['margem_lucro'];
                 $cTotal = round($custoFil + $vEmb + $vOut, 2);
                 $precoAntigo = (float)($pAtual['preco'] ?? 0);
-                $cTotalAntigo = (float)($pAtual['custo_total'] ?? 0);
-                $precoEsperadoAntigo = round($cTotalAntigo * (1 + ($marg / 100)), 2);
                 $precoNovo = $precoAntigo;
-                if ($precoAntigo <= 0 || $precoAntigo < $cTotal || abs($precoAntigo - $precoEsperadoAntigo) < 0.05) {
+                // Opção 1A do dono: mexer nas peças atualiza o custo, nunca o preço já definido.
+                if ($precoAntigo <= 0) {
                     $precoNovo = round($cTotal * (1 + ($marg / 100)), 2);
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")

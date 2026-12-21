@@ -408,9 +408,8 @@ if ($method === 'POST') {
             if ($deveAtualizar) {
                 $custoTotalAtual = round($custoFilCalculado + $d['valor_embalagem'] + $d['valor_outros'], 2);
                 $precoAtual = (float)$d['preco'];
-                $custoTotalAntigo = (float)$d['custo_total'];
-                $precoEsperadoAntigo = round($custoTotalAntigo * (1 + ($d['margem_lucro'] / 100)), 2);
-                if ($precoAtual <= 0 || $precoAtual < $custoTotalAtual || abs($precoAtual - $precoEsperadoAntigo) < 0.05 || empty($raw['preco_manual'])) {
+                // Opção 1A do dono: o preço só muda quando o usuário manda (preco_manual = 0, "Usar sugerido") ou se não há preço.
+                if ($precoAtual <= 0 || empty($raw['preco_manual'])) {
                     $precoAtual = round($custoTotalAtual * (1 + ($d['margem_lucro'] / 100)), 2);
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
@@ -757,9 +756,8 @@ if ($method === 'PUT') {
             if ($deveAtualizar) {
                 $custoTotalAtual = round($custoFilCalculado + $d['valor_embalagem'] + $d['valor_outros'], 2);
                 $precoAtual = (float)$d['preco'];
-                $custoTotalAntigo = (float)$d['custo_total'];
-                $precoEsperadoAntigo = round($custoTotalAntigo * (1 + ($d['margem_lucro'] / 100)), 2);
-                if ($precoAtual <= 0 || $precoAtual < $custoTotalAtual || abs($precoAtual - $precoEsperadoAntigo) < 0.05 || empty($raw['preco_manual'])) {
+                // Opção 1A do dono: o preço só muda quando o usuário manda (preco_manual = 0, "Usar sugerido") ou se não há preço.
+                if ($precoAtual <= 0 || (array_key_exists('preco_manual', $raw) && empty($raw['preco_manual']))) {
                     $precoAtual = round($custoTotalAtual * (1 + ($d['margem_lucro'] / 100)), 2);
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
