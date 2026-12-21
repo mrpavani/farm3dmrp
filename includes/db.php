@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/sessao_banco.php';
 
 function getDB(): PDO {
     static $pdo = null;
@@ -15,12 +16,8 @@ function getDB(): PDO {
             ]);
             // NOW(), CURDATE() e os DEFAULT CURRENT_TIMESTAMP no mesmo horário do PHP
             $pdo->exec("SET time_zone = '" . DB_FUSO . "'");
-            // Quem espera uma trava de estoque precisa ler o saldo de agora, não o do começo da transação.
-            // Com binlog ligado em formato STATEMENT, READ COMMITTED faz toda gravação InnoDB falhar: aí fica o padrão.
-            [$binlogLigado, $formato] = $pdo->query('SELECT @@log_bin, @@binlog_format')->fetch(PDO::FETCH_NUM);
-            if (!(int) $binlogLigado || strtoupper((string) $formato) !== 'STATEMENT') {
-                $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
-            }
+            // Travas de estoque leem o saldo de agora (o mesmo ajuste vale para os testes).
+            ajustarIsolamentoDoBanco($pdo);
         } catch (PDOException $e) {
             // O erro técnico vai só para o log do servidor (pode conter usuário/host do banco).
             error_log('farm3d: falha ao conectar no banco: ' . $e->getMessage());

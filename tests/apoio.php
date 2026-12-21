@@ -37,6 +37,8 @@ function bancoDeTeste(?array $cfg = null): PDO {
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
+    require_once RAIZ_FARM . '/includes/sessao_banco.php';
+    ajustarIsolamentoDoBanco($pdo);
     $nomeReal = (string) $pdo->query('SELECT DATABASE()')->fetchColumn();
     if (!preg_match('/_teste$/', $nomeReal)) {
         throw new RuntimeException('Recuso rodar testes fora de um banco _teste');

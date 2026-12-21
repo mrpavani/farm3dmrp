@@ -77,8 +77,16 @@ try {
     });
 
     caso('I2: o banco não liga READ COMMITTED com binlog em STATEMENT', function () {
-        $codigo = file_get_contents(RAIZ_FARM . '/includes/db.php');
-        verdadeiro(str_contains($codigo, '@@binlog_format'), 'getDB confere o formato do binlog');
+        $codigo = file_get_contents(RAIZ_FARM . '/includes/sessao_banco.php');
+        verdadeiro(str_contains($codigo, '@@binlog_format'), 'a conexão confere o formato do binlog');
+        verdadeiro(str_contains(file_get_contents(RAIZ_FARM . '/includes/db.php'), 'ajustarIsolamentoDoBanco($pdo)'), 'getDB usa o mesmo ajuste dos testes');
+    });
+    caso('I2: a conexão lê o saldo de agora (READ COMMITTED e, no MariaDB, sem snapshot isolation)', function () {
+        $c = bancoDeTeste();
+        [$bin, $fmt, $iso] = $c->query('SELECT @@log_bin, @@binlog_format, @@transaction_isolation')->fetch(PDO::FETCH_NUM);
+        if (!(int) $bin || strtoupper($fmt) !== 'STATEMENT') igual('READ-COMMITTED', $iso, 'isolamento');
+        $snap = $c->query("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'")->fetch(PDO::FETCH_NUM);
+        if ($snap) igual('OFF', strtoupper($snap[1]), 'snapshot isolation');
     });
 } finally {
     ($srv['parar'])();

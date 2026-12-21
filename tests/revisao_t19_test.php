@@ -53,7 +53,9 @@ caso('C1: quem leu o saldo antes da trava não consegue tirar o que já saiu', f
     alocarParaItem($pdo, $i1, 5, null);
     $erro = erroDe(fn() => alocarParaItem($outra, $i2, 5, null));
     $outra->rollBack();
-    verdadeiro(str_contains($erro, 'há 0, precisa de 5'), "erro: $erro");
+    // Lendo o saldo de agora (READ COMMITTED), a recusa vem antes da trava; com uma leitura antiga,
+    // vem depois dela. Nos dois casos o segundo pedido não tira nada.
+    verdadeiro(str_contains($erro, 'há 0, precisa de 5') || str_contains($erro, 'Não há saldo disponível'), "erro: $erro");
     igual(0, saldo($pdo, $v, 'livre'));
     semFuros($pdo);
 });
@@ -74,7 +76,10 @@ caso('C1: o inventário parte do saldo de agora, não de uma leitura antiga', fu
 
 caso('a conexão do sistema lê sempre o que já foi confirmado', function () {
     $r = getDB()->query("SHOW VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')")->fetchAll(PDO::FETCH_ASSOC);
-    igual('READ-COMMITTED', $r[0]['Value']);
+    [$bin, $fmt] = getDB()->query('SELECT @@log_bin, @@binlog_format')->fetch(PDO::FETCH_NUM);
+    // Binlog em STATEMENT não aceita READ COMMITTED: fica o padrão, e a trava lê o valor de agora
+    // porque o snapshot isolation do MariaDB vem desligado (caso coberto em revisao_t20_test).
+    igual((int) $bin && strtoupper($fmt) === 'STATEMENT' ? 'REPEATABLE-READ' : 'READ-COMMITTED', $r[0]['Value']);
 });
 
 caso('I7: duas cores ao mesmo tempo, o total antigo soma as duas', function () use ($pdo) {
