@@ -620,6 +620,33 @@ if ($method === 'GET') {
             $p['tempo_fila_segundos'] = $tempoFilaProd;
             $p['tempo_fila_formatado'] = formatarTempoHHMMSS($tempoFilaProd);
             $p['peso_fila_gramas'] = round(array_sum(array_column($p['pecas'], 'peso_fila_gramas')), 2);
+
+            // "Dá para montar" por cor do produto (receita da cor; sem receita, a regra geral).
+            // O montável da linha é o da melhor cor; a montagem escolhe a cor.
+            $p['cores_montagem'] = [];
+            $stCm = $pdo->prepare('SELECT id FROM estoque_variantes WHERE produto_id = :p AND peca_id = 0 AND ativo = 1 ORDER BY cor');
+            $stCm->execute(['p' => $p['id']]);
+            foreach ($stCm->fetchAll(PDO::FETCH_COLUMN) as $vidCm) {
+                $vidCm = (int) $vidCm;
+                $vvCm = varianteSalva($pdo, $vidCm);
+                $capCm = capacidadeMontagem($pdo, $p['id'], false, $vidCm);
+                $sCm = saldosDaVariante($pdo, $vidCm);
+                $p['cores_montagem'][] = [
+                    'variante_id' => $vidCm,
+                    'cor' => $vvCm['cor'] !== '' ? $vvCm['cor'] : null,
+                    'cor_hex' => $vvCm['cor'] !== '' ? corHexDoFilamento($pdo, $vvCm['cor']) : null,
+                    'tem_receita' => (bool) receitaDaCor($pdo, $vidCm),
+                    'capacidade' => $capCm['capacidade'],
+                    'gargalos' => $capCm['gargalos'],
+                    'livre' => $sCm['livre'],
+                    'reservado' => array_sum($sCm['reservado_pedido']),
+                ];
+            }
+            if ($p['cores_montagem']) {
+                $melhor = array_reduce($p['cores_montagem'], fn($a, $c) => $a === null || $c['capacidade'] > $a['capacidade'] ? $c : $a);
+                $p['montavel'] = $melhor['capacidade'];
+                $p['gargalos'] = $melhor['gargalos'];
+            }
         }
         $totalMontavel += $p['montavel'];
         $lista[] = $p;

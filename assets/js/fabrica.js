@@ -462,7 +462,8 @@ async function confirmarProducao() {
         });
         const pronto = r.status_pedido === 'pronto' ? ' A ordem ficou PRONTA.' : '';
         const montou = r.montadas_agora > 0 ? ` ${fmtInt.format(r.montadas_agora)} un. montada(s).` : '';
-        App.toast(`Produção registrada por ${window.USUARIO.nome}.${montou}${pronto}`);
+        const fil = r.mensagem_filamento ? ` ${r.mensagem_filamento}` : '';
+        App.toast(`Produção registrada por ${window.USUARIO.nome}.${montou}${pronto}${fil}`, r.filamento_aviso ? 'aviso' : undefined);
         App.modal.fechar('modalProducao');
         recarregar();
     } catch (e) {
@@ -584,6 +585,12 @@ function recalcularProduto(p) {
     }
     let montavel = Infinity;
     p.pecas.forEach(peca => {
+        const vars = variantesDaPeca(peca);
+        if (vars.length && vars[0].variante_id) {
+            peca.estoque = vars.reduce((s, v) => s + Math.max(0, Number(v.livre) || 0) + (Number(v.reservado) || 0), 0);
+        } else if (vars.length) {
+            peca.estoque = Math.max(0, Number(vars[0].livre) || 0);
+        }
         peca.estoque = Math.max(0, Number(peca.estoque) || 0);
         peca.rende = Math.floor(peca.estoque / Math.max(1, peca.por_unidade));
         peca.necessario_pedidos = (Number(p.demanda_liquida) || 0) * peca.por_unidade;
@@ -593,8 +600,25 @@ function recalcularProduto(p) {
     p.montavel = montavel === Infinity ? 0 : montavel;
     p.gargalos = p.pecas.filter(x => x.rende === p.montavel).map(x => x.nome);
     p.total_a_imprimir = p.pecas.reduce((s, x) => s + x.a_imprimir, 0);
+    // Com cores no produto, quem manda é a receita de cada cor (calculada no servidor)
+    if (p.cores_montagem && p.cores_montagem.length) {
+        const melhor = p.cores_montagem.reduce((a, c) => (a === null || c.capacidade > a.capacidade) ? c : a, null);
+        p.montavel = melhor.capacidade;
+        p.gargalos = melhor.gargalos || [];
+    }
     return p;
 }
+
+// Cores (variantes) de uma peça para a bancada. Peça ainda sem cor de estoque
+// vira uma linha "Sem cor definida" que fala com a API pelo peca_id.
+function variantesDaPeca(peca) {
+    if (!Array.isArray(peca.variantes) || !peca.variantes.length) {
+        peca.variantes = [{ variante_id: null, cor: null, livre: Math.max(0, Number(peca.estoque) || 0), reservado: 0, a_imprimir: peca.a_imprimir || 0 }];
+    }
+    peca.variantes.forEach(v => { v.chave = v.variante_id ? `v${v.variante_id}` : `p${peca.peca_id}`; });
+    return peca.variantes;
+}
+function nomeCor(cor) { return cor ? cor : 'Sem cor definida'; }
 
 function filtrarBancada(status) {
     $('pecaFiltroStatus').value = status;
@@ -653,7 +677,11 @@ function linhaTabelaBancada(p) {
 
     let botoesAcao = '';
     if (p.is_simples) {
-        const btnMaisUm = `<button type="button" class="btn-icone sucesso" onclick="produzirSimplesRapido(${p.id}, 1)" title="Registrar +1 impresso direto no estoque" aria-label="+1 Impresso"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>`;
+        const varsSimples = variantesDoSimples(p);
+        const acaoMaisUm = varsSimples.length > 1
+            ? `abrirModalProduzirSimples(${p.id})`
+            : `produzirSimplesRapido(${p.id}, 1, ${varsSimples[0].variante_id || 'null'})`;
+        const btnMaisUm = `<button type="button" class="btn-icone sucesso" onclick="${acaoMaisUm}" title="${varsSimples.length > 1 ? 'Registrar impressão (escolha a cor)' : 'Registrar +1 impresso no estoque livre'}" aria-label="+1 Impresso"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>`;
         const btnVerDet = `<button type="button" class="btn-icone primario" onclick="abrirModalSituacaoProduto(${p.id})" title="Ver situação e detalhes" aria-label="Situação"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>`;
         botoesAcao = `${btnMaisUm}${btnVerDet}`;
     } else {
@@ -785,22 +813,16 @@ function renderizarModalGerenciarPecas(p) {
                             <span class="sep">·</span>
                             <span class="destaque-rende">rende <b>${fmtInt.format(peca.rende)}</b> prod</span>
                             ${peca.tempo_producao_formatado ? `<span class="sep">·</span><span>⏱️ ${peca.tempo_producao_formatado}</span>` : ''}
-                            ${peca.peso_gramas > 0 ? `<span class="sep">·</span><span>⚖️ ${(App.num ? App.num(peca.peso_gramas, 1) : Number(peca.peso_gramas).toFixed(1))}g total</span>` : ''}
+                            ${peca.peso_gramas > 0 ? `<span class="sep">·</span><span>⚖️ ${(App.num ? App.num(peca.peso_gramas, 1) : Number(peca.peso_gramas).toFixed(1))}g cada</span>` : ''}
                         </div>
                     </div>
                 </div>
                 <div class="peca-card-acoes">
-                    <div class="stepper-peca-compacto">
-                        <button type="button" class="btn-step" onclick="ajustarPeca(${peca.peca_id}, -1)" title="Tirar 1">−</button>
-                        <input type="number" class="saldo-peca" min="0" value="${peca.estoque}"
-                               onchange="definirSaldoPeca(${peca.peca_id}, this.value)"
-                               title="Estoque físico da peça">
-                        <button type="button" class="btn-step mais" onclick="ajustarPeca(${peca.peca_id}, 1)" title="Adicionar 1">+</button>
-                    </div>
-                    <button type="button" class="btn-peca-acao" onclick="abrirModalAjusteInventarioPeca(${peca.peca_id}, ${p.id})" title="Ajuste de inventário físico / contagem">⚖️ Inventário</button>
-                    <button type="button" class="btn-peca-acao" onclick="abrirModalProduzirPeca(${peca.peca_id}, ${p.id})" title="Registrar lote maior">+ Lote</button>
                     <button type="button" class="btn-peca-acao" onclick="abrirModalNovaCor(${peca.peca_id}, ${p.id})" title="Adicionar cor/filamento">+ Cor</button>
                 </div>
+            </div>
+            <div class="peca-variantes">
+                ${variantesDaPeca(peca).map(v => linhaVariantePeca(peca, p, v)).join('')}
             </div>
             <div class="peca-card-cores-linha">
                 <span class="rotulo-cores-inline">Cores:</span>
@@ -810,6 +832,33 @@ function renderizarModalGerenciarPecas(p) {
             </div>
         </div>`;
     }).join('');
+}
+
+// Linha de uma cor da peça: livre (o que o − / + mexe), reservado para pedidos e o que falta imprimir.
+function linhaVariantePeca(peca, p, v) {
+    const hex = v.cor_hex || (v.cor ? corHex(v.cor) : 'var(--surface-3)');
+    const falta = Number(v.a_imprimir) || 0;
+    return `
+        <div class="linha-variante-peca" data-chave="${v.chave}">
+            <span class="badge-cor-min" style="background:${hex};"></span>
+            <span class="nome-variante">${esc(nomeCor(v.cor))}</span>
+            <span class="saldos-variante">
+                livre <b class="livre-num">${fmtInt.format(Math.max(0, Number(v.livre) || 0))}</b>
+                ${Number(v.reservado) > 0 ? ` · reservado p/ pedidos <b>${fmtInt.format(v.reservado)}</b>` : ''}
+                ${falta > 0 ? ` · <span class="falta">faltam ${fmtInt.format(falta)}</span>` : ''}
+            </span>
+            <div class="acoes-variante">
+                <div class="stepper-peca-compacto">
+                    <button type="button" class="btn-step" onclick="ajustarVariante('${v.chave}', -1)" title="Tirar 1 do livre" aria-label="Tirar 1 de ${esc(nomeCor(v.cor))}">−</button>
+                    <input type="number" class="saldo-peca" min="0" value="${Math.max(0, Number(v.livre) || 0)}"
+                           onchange="definirSaldoVariante('${v.chave}', this.value)"
+                           title="Estoque livre desta cor" aria-label="Livre de ${esc(nomeCor(v.cor))}">
+                    <button type="button" class="btn-step mais" onclick="ajustarVariante('${v.chave}', 1)" title="Imprimiu +1 (desconta o filamento)" aria-label="Mais 1 de ${esc(nomeCor(v.cor))}">+</button>
+                </div>
+                <button type="button" class="btn-peca-acao" onclick="abrirModalAjusteInventarioPeca(${peca.peca_id}, ${p.id}, '${v.chave}')" title="Contagem física desta cor">⚖️ Inventário</button>
+                <button type="button" class="btn-peca-acao" onclick="abrirModalProduzirPeca(${peca.peca_id}, ${p.id}, '${v.chave}')" title="Registrar lote impresso desta cor">+ Lote</button>
+            </div>
+        </div>`;
 }
 
 function atualizarMetricasModalPecas(p) {
@@ -843,10 +892,17 @@ function atualizarMetricasModalPecas(p) {
         if (cardPeca) {
             const metaEl = cardPeca.querySelector('.peca-card-meta');
             if (metaEl) {
-                metaEl.innerHTML = `<span><b>${peca.por_unidade}</b> un/prod</span><span class="sep">·</span><span class="destaque-rende">rende <b>${fmtInt.format(peca.rende)}</b> prod</span>${peca.tempo_producao_formatado ? `<span class="sep">·</span><span>⏱️ ${peca.tempo_producao_formatado}</span>` : ''}${peca.peso_gramas > 0 ? `<span class="sep">·</span><span>⚖️ ${(App.num ? App.num(peca.peso_gramas, 1) : Number(peca.peso_gramas).toFixed(1))}g total</span>` : ''}`;
+                metaEl.innerHTML = `<span><b>${peca.por_unidade}</b> un/prod</span><span class="sep">·</span><span class="destaque-rende">rende <b>${fmtInt.format(peca.rende)}</b> prod</span>${peca.tempo_producao_formatado ? `<span class="sep">·</span><span>⏱️ ${peca.tempo_producao_formatado}</span>` : ''}${peca.peso_gramas > 0 ? `<span class="sep">·</span><span>⚖️ ${(App.num ? App.num(peca.peso_gramas, 1) : Number(peca.peso_gramas).toFixed(1))}g cada</span>` : ''}`;
             }
-            const inputSaldo = cardPeca.querySelector('.saldo-peca');
-            if (inputSaldo) inputSaldo.value = peca.estoque;
+            variantesDaPeca(peca).forEach(v => {
+                const linha = cardPeca.querySelector(`.linha-variante-peca[data-chave="${v.chave}"]`);
+                if (!linha) return;
+                const livre = Math.max(0, Number(v.livre) || 0);
+                const inp = linha.querySelector('.saldo-peca');
+                if (inp && document.activeElement !== inp) inp.value = livre;
+                const num = linha.querySelector('.livre-num');
+                if (num) num.textContent = fmtInt.format(livre);
+            });
 
             const badge = cardPeca.querySelector('.tag-peca-situacao');
             if (badge) {
@@ -862,82 +918,102 @@ function atualizarMetricasModalPecas(p) {
     });
 }
 
-// ---------- Modal: Montagem de Produto Acabado ----------
+// ---------- Modal: Montagem de Produto Acabado (por cor do produto) ----------
+// A cor escolhida define a receita: só as peças daquela cor saem do livre.
+function corMontagemSelecionada(p) {
+    const cores = p.cores_montagem || [];
+    if (!cores.length) return null;
+    const id = parseInt($('modalMontarCor').value, 10);
+    return cores.find(c => c.variante_id === id) || cores[0];
+}
+
 function abrirModalMontarProduto(prodId) {
     produtoAtualMontarId = prodId;
     const p = (dadosPecasCarregados.produtos || []).find(x => x.id === prodId);
     if (!p) return;
     recalcularProduto(p);
     if (p.montavel <= 0) {
-        App.toast('Não há peças suficientes para montar este produto.', 'aviso');
+        App.toast('Não há peças suficientes para montar este produto em nenhuma cor.', 'aviso');
         return;
     }
 
     $('modalMontarTitulo').textContent = `Montar: ${p.nome}`;
-    $('modalMontarSub').textContent = `Concluir montagem de produtos utilizando peças do estoque`;
+    $('modalMontarSub').textContent = 'As peças saem do estoque livre e o produto montado entra no estoque livre';
+
+    const cores = p.cores_montagem || [];
+    $('modalMontarCorWrap').hidden = !cores.length;
+    if (cores.length) {
+        const melhor = cores.reduce((a, c) => (a === null || c.capacidade > a.capacidade) ? c : a, null);
+        $('modalMontarCor').innerHTML = cores.map(c =>
+            `<option value="${c.variante_id}" ${c === melhor ? 'selected' : ''}>${esc(nomeCor(c.cor))} · dá para montar ${fmtInt.format(c.capacidade)}</option>`).join('');
+    }
+    preencherMontagemDaCor(p);
+    App.modal.abrir('modalMontarProduto', '#modalMontarQtd');
+}
+
+function preencherMontagemDaCor(p) {
+    const cor = corMontagemSelecionada(p);
+    const montavel = cor ? cor.capacidade : p.montavel;
+    const estoqueCor = cor ? Math.max(0, Number(cor.livre) || 0) : p.estoque;
+    $('modalMontarGargalo').textContent = cor
+        ? (cor.capacidade > 0
+            ? (cor.tem_receita ? '' : 'Esta cor ainda não tem receita: usa qualquer cor das peças.')
+            : `Falta peça: ${(cor.gargalos || []).join(', ') || '—'}`)
+        : '';
 
     $('modalMontarResumo').innerHTML = `
         <div class="modal-resumo-card destaque-montavel">
-            <span class="lbl">Montável Agora</span>
-            <span class="val">${fmtInt.format(p.montavel)}</span>
+            <span class="lbl">Montável agora</span>
+            <span class="val">${fmtInt.format(montavel)}</span>
         </div>
         <div class="modal-resumo-card">
-            <span class="lbl">Demanda Aberta</span>
+            <span class="lbl">Demanda aberta</span>
             <span class="val">${fmtInt.format(p.em_producao)}</span>
         </div>
         <div class="modal-resumo-card">
-            <span class="lbl">Estoque Atual</span>
-            <span class="val">${fmtInt.format(p.estoque)}</span>
+            <span class="lbl">${cor ? 'Livre desta cor' : 'Estoque atual'}</span>
+            <span class="val">${fmtInt.format(estoqueCor)}</span>
         </div>
     `;
 
-    const sugestao = p.demanda_liquida > 0 ? Math.min(p.montavel, p.demanda_liquida) : p.montavel;
     const inputQtd = $('modalMontarQtd');
-    inputQtd.max = p.montavel;
-    inputQtd.value = sugestao > 0 ? sugestao : 1;
+    inputQtd.max = montavel;
+    const sugestao = p.demanda_liquida > 0 ? Math.min(montavel, p.demanda_liquida) : montavel;
+    inputQtd.value = sugestao > 0 ? sugestao : (montavel > 0 ? 1 : 0);
 
     const atalhos = [];
-    if (p.montavel >= 1) atalhos.push(1);
-    if (p.montavel >= 5) atalhos.push(5);
-    if (p.montavel >= 10) atalhos.push(10);
-    if (p.demanda_liquida > 0 && p.demanda_liquida <= p.montavel && !atalhos.includes(p.demanda_liquida)) {
-        atalhos.push(p.demanda_liquida);
-    }
-    atalhos.sort((a,b) => a - b);
-
-    let atalhosHtml = atalhos.map(qtd => `
-        <button type="button" class="secundario" style="padding: 2px 10px; font-size: 12px; min-height: 28px;" onclick="$('modalMontarQtd').value = ${qtd}">
-            ${qtd === p.demanda_liquida ? `Atender Pedidos (${qtd})` : `+${qtd}`}
-        </button>
+    if (montavel >= 1) atalhos.push(1);
+    if (montavel >= 5) atalhos.push(5);
+    if (montavel >= 10) atalhos.push(10);
+    atalhos.sort((a, b) => a - b);
+    let html = atalhos.map(qtd => `
+        <button type="button" class="secundario" style="padding: 2px 10px; font-size: 12px; min-height: 28px;" onclick="$('modalMontarQtd').value = ${qtd}">+${qtd}</button>
     `).join('');
-
-    atalhosHtml += `
-        <button type="button" class="secundario" style="padding: 2px 10px; font-size: 12px; min-height: 28px; font-weight: 700;" onclick="$('modalMontarQtd').value = ${p.montavel}">
-            Máximo (${p.montavel})
-        </button>
-    `;
-
-    $('atalhosMontarQtd').innerHTML = atalhosHtml;
-    App.modal.abrir('modalMontarProduto', '#modalMontarQtd');
+    if (montavel > 0) {
+        html += `<button type="button" class="secundario" style="padding: 2px 10px; font-size: 12px; min-height: 28px; font-weight: 700;" onclick="$('modalMontarQtd').value = ${montavel}">Máximo (${montavel})</button>`;
+    }
+    $('atalhosMontarQtd').innerHTML = html;
+    $('btnConfirmarMontarModal').disabled = montavel <= 0;
 }
 
 async function confirmarMontarModal() {
     if (!produtoAtualMontarId) return;
     const p = (dadosPecasCarregados.produtos || []).find(x => x.id === produtoAtualMontarId);
     if (!p) return;
+    const cor = corMontagemSelecionada(p);
+    const montavel = cor ? cor.capacidade : p.montavel;
 
     const qtd = parseInt($('modalMontarQtd').value, 10) || 0;
     if (qtd <= 0) return App.toast('Informe quantas unidades montar.', 'erro');
-    if (qtd > p.montavel) return App.toast(`Só é possível montar até ${p.montavel} unidades agora.`, 'erro');
+    if (qtd > montavel) return App.toast(`Só é possível montar até ${montavel} unidades nesta cor agora.`, 'erro');
 
     const btn = $('btnConfirmarMontarModal');
     btn.disabled = true;
     try {
-        const r = await App.api('api/fabrica_pecas.php?acao=montar', 'POST', {
-            produto_id: produtoAtualMontarId,
-            quantidade: qtd
-        });
-        App.toast(r.mensagem || `Montagem de ${qtd} un. concluída com sucesso!`);
+        const corpo = { produto_id: produtoAtualMontarId, quantidade: qtd };
+        if (cor) corpo.produto_variante_id = cor.variante_id;
+        const r = await App.api('api/fabrica_pecas.php?acao=montar', 'POST', corpo);
+        App.toast(r.mensagem || `Montagem de ${qtd} un. concluída.`);
         App.modal.fechar('modalMontarProduto');
         await carregarPecasFabrica();
         atualizarContador();
@@ -1029,26 +1105,19 @@ function renderizarPecasFabrica() {
     }
 }
 
-// ---------- Ações de saldo (o saldo vive na peça física; as cores definem o filamento consumido) ----------
-function pecaPorId(pecaId) {
-    for (const p of (dadosPecasCarregados.produtos || [])) {
-        const peca = p.pecas.find(x => x.peca_id === pecaId);
-        if (peca) return { produto: p, peca };
+// ---------- Ações de saldo por cor (variante). O saldo vive na cor da peça; o livro registra tudo ----------
+function variantePorChave(chave) {
+    for (const p of (dadosPecasCarregados?.produtos || [])) {
+        for (const peca of (p.pecas || [])) {
+            const v = variantesDaPeca(peca).find(x => x.chave === chave);
+            if (v) return { produto: p, peca, variante: v };
+        }
     }
     return null;
 }
-
-function aplicarNovoSaldoPeca(pecaId, novoEstoque) {
-    if (pendentesPeca.has(pecaId)) return;
-    const info = pecaPorId(pecaId);
-    if (!info) return;
-    info.peca.estoque = Number(novoEstoque);
-    recalcularProduto(info.produto);
-    atualizarLinhaProduto(info.produto);
-    atualizarResumoPecas();
-    agendarContador();
-    const inputSaldo = document.querySelector(`.modal-peca-card[data-peca="${pecaId}"] .saldo-peca`);
-    if (inputSaldo) inputSaldo.value = novoEstoque;
+// Como a API identifica a cor: variante_id; peça sem cor de estoque, pelo peca_id.
+function corpoDaVariante(info) {
+    return info.variante.variante_id ? { variante_id: info.variante.variante_id } : { peca_id: info.peca.peca_id };
 }
 
 // Contadores das abas: agrupa requisições
@@ -1058,54 +1127,79 @@ function agendarContador() {
     timerContador = setTimeout(atualizarContador, 700);
 }
 
-// Cliques rápidos no [+] somam na tela na hora e vão ao servidor agrupados
-const pendentesPeca = new Map(); // peca_id -> { delta, timer }
+// Depois de mexer no saldo, recarrega a bancada (montável por cor vem do servidor),
+// mas só quando não há cliques ainda a enviar.
+let timerRecargaBancada = null;
+function agendarRecargaBancada() {
+    clearTimeout(timerRecargaBancada);
+    timerRecargaBancada = setTimeout(() => {
+        if (pendentesVariante.size) return agendarRecargaBancada();
+        carregarPecasFabrica();
+        agendarContador();
+    }, 900);
+}
 
-function ajustarPeca(pecaId, delta) {
-    const info = pecaPorId(pecaId);
-    if (!info) return;
-    if (info.peca.estoque + delta < 0) return; // não deixa negativar
-
-    info.peca.estoque += delta;
+function redesenharVariante(info) {
     recalcularProduto(info.produto);
     atualizarLinhaProduto(info.produto);
     atualizarResumoPecas();
-
-    const inputSaldo = document.querySelector(`.modal-peca-card[data-peca="${pecaId}"] .saldo-peca`);
-    if (inputSaldo) inputSaldo.value = info.peca.estoque;
-
-    const pend = pendentesPeca.get(pecaId) || { delta: 0, timer: null };
-    pend.delta += delta;
-    clearTimeout(pend.timer);
-    pend.timer = setTimeout(() => enviarPendentePeca(pecaId), 500);
-    pendentesPeca.set(pecaId, pend);
 }
 
-// [+] entra no histórico como "peça produzida"; [−] como ajuste de saldo
-async function enviarPendentePeca(pecaId) {
-    const pend = pendentesPeca.get(pecaId);
-    if (!pend || !pend.delta) { pendentesPeca.delete(pecaId); return; }
+// Toast da produção: a baixa de filamento aparece; saldo negativo vem em destaque.
+function avisarProducao(r, padrao) {
+    const msg = r.mensagem || padrao;
+    if (r.filamento_aviso) App.toast(msg, 'aviso');
+    else App.toast(msg);
+}
 
-    const delta = pend.delta;
-    pendentesPeca.delete(pecaId);
+// Cliques rápidos no [+] somam na tela na hora e vão ao servidor agrupados
+const pendentesVariante = new Map(); // chave -> { delta, timer }
+
+function ajustarVariante(chave, delta) {
+    const info = variantePorChave(chave);
+    if (!info) return;
+    const livre = Math.max(0, Number(info.variante.livre) || 0);
+    if (livre + delta < 0) {
+        App.toast(`${nomeCor(info.variante.cor)}: não há peça livre para tirar. As reservadas saem pelo pedido.`, 'aviso');
+        return;
+    }
+    info.variante.livre = livre + delta;
+    redesenharVariante(info);
+
+    const pend = pendentesVariante.get(chave) || { delta: 0, timer: null };
+    pend.delta += delta;
+    clearTimeout(pend.timer);
+    pend.timer = setTimeout(() => enviarPendenteVariante(chave), 500);
+    pendentesVariante.set(chave, pend);
+}
+
+// [+] entra no livro como "impressão" (desconta filamento); [−] como ajuste do livre
+async function enviarPendenteVariante(chave) {
+    const pend = pendentesVariante.get(chave);
+    pendentesVariante.delete(chave);
+    if (!pend || !pend.delta) return;
+    const info = variantePorChave(chave);
+    if (!info) return;
     try {
-        const r = delta > 0
-            ? await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST',
-                { peca_id: pecaId, quantidade: delta })
-            : await App.api('api/fabrica_pecas.php?acao=ajustar_saldo_peca', 'POST',
-                { peca_id: pecaId, delta });
-        aplicarNovoSaldoPeca(pecaId, r.novo_estoque);
+        if (pend.delta > 0) {
+            const r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST',
+                { ...corpoDaVariante(info), quantidade: pend.delta });
+            avisarProducao(r, `+${pend.delta} registrada(s).`);
+        } else {
+            await App.api('api/fabrica_pecas.php?acao=ajustar_saldo_peca', 'POST',
+                { ...corpoDaVariante(info), delta: pend.delta });
+        }
     } catch (e) {
         App.toast(e.message, 'erro');
-        carregarPecasFabrica();
     }
+    agendarRecargaBancada();
 }
 
 // Garante que nada pendente se perca ao trocar de aba ou sair da página
 function enviarTodosPendentes() {
-    [...pendentesPeca.keys()].forEach(id => {
-        clearTimeout(pendentesPeca.get(id).timer);
-        enviarPendentePeca(id);
+    [...pendentesVariante.keys()].forEach(chave => {
+        clearTimeout(pendentesVariante.get(chave).timer);
+        enviarPendenteVariante(chave);
     });
 }
 window.addEventListener('beforeunload', enviarTodosPendentes);
@@ -1113,55 +1207,31 @@ document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') enviarTodosPendentes();
 });
 
-async function definirSaldoPeca(pecaId, valor) {
+// Digitou o livre desta cor: vira ajuste (não é impressão, não desconta filamento)
+async function definirSaldoVariante(chave, valor) {
+    const info = variantePorChave(chave);
+    if (!info) return;
     const novo = Math.max(0, parseInt(valor, 10) || 0);
-    clearTimeout(pendentesPeca.get(pecaId)?.timer);
-    pendentesPeca.delete(pecaId);
+    const pend = pendentesVariante.get(chave);
+    const naoEnviado = pend ? pend.delta : 0;
+    if (pend) { clearTimeout(pend.timer); pendentesVariante.delete(chave); }
+    const livreNoServidor = Math.max(0, Number(info.variante.livre) || 0) - naoEnviado;
+    const delta = novo - livreNoServidor;
+    if (!delta) { info.variante.livre = novo; redesenharVariante(info); return; }
     try {
-        const r = await App.api('api/fabrica_pecas.php?acao=ajustar_saldo_peca', 'POST',
-            { peca_id: pecaId, estoque: novo });
-        aplicarNovoSaldoPeca(pecaId, r.novo_estoque);
-        App.toast('Saldo corrigido.');
-    } catch (e) {
-        App.toast(e.message, 'erro');
-        carregarPecasFabrica();
-    }
-}
-
-// Montagem: baixa as peças da ficha técnica e gera produto pronto no estoque
-async function montarAgora(prodId) {
-    const p = produtosVisiveis.find(x => x.id === prodId);
-    if (!p) return;
-    const qtd = parseInt($(`qtdMontar-${prodId}`)?.value, 10) || 0;
-    if (qtd <= 0) return App.toast('Informe quantas unidades montar.', 'erro');
-    if (qtd > p.montavel) return App.toast(`Só dá para montar ${p.montavel} agora.`, 'erro');
-
-    const ok = await App.confirmar(
-        `Montar ${qtd} un. de "${p.nome}"? As peças saem do estoque e viram produto pronto.`,
-        { titulo: 'Montar produto', botao: `Montar ${qtd}` });
-    if (!ok) return;
-
-    try {
-        const r = await App.api('api/fabrica_pecas.php?acao=montar', 'POST',
-            { produto_id: prodId, quantidade: qtd });
-        App.toast(r.mensagem);
-        await carregarPecasFabrica();
-        atualizarContador();
+        await App.api('api/fabrica_pecas.php?acao=ajustar_saldo_peca', 'POST',
+            { ...corpoDaVariante(info), delta, motivo: 'Saldo digitado na bancada' });
+        info.variante.livre = novo;
+        redesenharVariante(info);
+        App.toast(`${info.peca.nome} ${nomeCor(info.variante.cor)}: livre agora ${novo}.`);
     } catch (e) {
         App.toast(e.message, 'erro');
     }
+    agendarRecargaBancada();
 }
 
 // Upload de fotos
 let pecaUploadFotoAtualId = null;
-
-function abrirUploadFotoCor(corId) {
-    corUploadFotoAtualId = corId;
-    pecaUploadFotoAtualId = null;
-    const input = $('inputUploadFotoPeca');
-    input.value = '';
-    input.click();
-}
 
 function abrirUploadFotoPecaDirect(pecaId) {
     pecaUploadFotoAtualId = pecaId;
@@ -1241,28 +1311,32 @@ $('inputUploadFotoProduto')?.addEventListener('change', async function(e) {
     }
 });
 
-// ---------- Modal: Ajuste de Inventário Físico de Peça ----------
-let pecaAjusteInventarioAtualId = null;
-let pecaAjusteInventarioProdId = null;
+// ---------- Modal: Ajuste de Inventário (contagem física) de uma cor da peça ----------
+let inventarioChave = null;
 
-function abrirModalAjusteInventarioPeca(pecaId, prodId) {
-    pecaAjusteInventarioAtualId = pecaId;
-    pecaAjusteInventarioProdId = prodId;
+function saldoTotalVariante(v) {
+    return Math.max(0, Number(v.livre) || 0) + (Number(v.reservado) || 0);
+}
+
+function abrirModalAjusteInventarioPeca(pecaId, prodId, chave = null) {
     const p = (dadosPecasCarregados?.produtos || []).find(x => x.id === prodId);
-    if (!p) return;
-    const peca = p.pecas.find(x => x.peca_id === pecaId);
+    const peca = p ? p.pecas.find(x => x.peca_id === pecaId) : null;
     if (!peca) return;
+    const vars = variantesDaPeca(peca);
+    const v = vars.find(x => x.chave === chave) || vars[0];
+    inventarioChave = v.chave;
 
     $('ajustePecaId').value = pecaId;
     $('ajustePecaProdutoId').value = prodId;
-    $('modalAjustePecaTitulo').textContent = `Inventário: ${peca.nome}`;
-    $('modalAjustePecaSub').textContent = `Produto: ${p.nome} · Conferência de estoque físico`;
-    $('ajustePecaSaldoAtualTexto').textContent = `${fmtInt.format(peca.estoque)} un.`;
-    
-    const inputNovo = $('ajustePecaNovoSaldo');
-    inputNovo.value = peca.estoque;
-    atualizarDiferencaAjustePeca(peca.estoque);
+    $('modalAjustePecaTitulo').textContent = `Inventário: ${peca.nome} ${nomeCor(v.cor)}`;
+    $('modalAjustePecaSub').textContent = `Produto: ${p.nome} · conte as peças desta cor na prateleira`;
+    const total = saldoTotalVariante(v);
+    $('ajustePecaSaldoAtualTexto').textContent = Number(v.reservado) > 0
+        ? `${fmtInt.format(total)} un. (livre ${fmtInt.format(v.livre)} + reservado p/ pedidos ${fmtInt.format(v.reservado)})`
+        : `${fmtInt.format(total)} un.`;
 
+    $('ajustePecaNovoSaldo').value = total;
+    atualizarDiferencaAjustePeca(total);
     App.modal.abrir('modalAjusteInventarioPeca', '#ajustePecaNovoSaldo');
 }
 
@@ -1291,13 +1365,14 @@ function atualizarDiferencaAjustePeca(saldoAtual) {
 }
 
 $('ajustePecaNovoSaldo')?.addEventListener('input', () => {
-    const info = pecaPorId(pecaAjusteInventarioAtualId);
-    if (info) atualizarDiferencaAjustePeca(info.peca.estoque);
+    const info = variantePorChave(inventarioChave);
+    if (info) atualizarDiferencaAjustePeca(saldoTotalVariante(info.variante));
 });
 
 $('formAjusteInventarioPeca')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    if (!pecaAjusteInventarioAtualId) return;
+    const info = variantePorChave(inventarioChave);
+    if (!info) return;
 
     const novo = parseInt($('ajustePecaNovoSaldo').value, 10);
     if (isNaN(novo) || novo < 0) {
@@ -1309,17 +1384,16 @@ $('formAjusteInventarioPeca')?.addEventListener('submit', async function(e) {
     const motivo = $('ajustePecaMotivo').value.trim() || 'Conferência de inventário físico';
     const btn = $('btnSalvarAjustePeca');
     btn.disabled = true;
-
     try {
         const r = await App.api('api/fabrica_pecas.php?acao=ajustar_saldo_peca', 'POST', {
-            peca_id: pecaAjusteInventarioAtualId,
+            ...corpoDaVariante(info),
             estoque: novo,
-            motivo: motivo
+            motivo
         });
-        App.toast(r.mensagem || 'Ajuste de inventário gravado com sucesso!');
+        App.toast(r.mensagem || 'Ajuste de inventário gravado.');
         App.modal.fechar('modalAjusteInventarioPeca');
-        aplicarNovoSaldoPeca(pecaAjusteInventarioAtualId, r.novo_estoque);
         await carregarPecasFabrica();
+        agendarContador();
     } catch (err) {
         App.toast(err.message, 'erro');
     } finally {
@@ -1327,64 +1401,75 @@ $('formAjusteInventarioPeca')?.addEventListener('submit', async function(e) {
     }
 });
 
-// Modal de Produção Rápida de Peças (lote maior da peça física)
-let pecaProduzirAtualId = null;
-let pecaProduzirObj = null;
-let pecaProduzirProdObj = null;
+// ---------- Modal: registrar lote impresso (peça de produto composto OU produto simples), por cor ----------
+// modo 'peca'    -> registrar_producao_peca   (vai ao livre da cor da peça)
+// modo 'simples' -> registrar_producao_simples (vai ao livre da cor do produto)
+// Nada vai a pedido sozinho: a reserva é sempre um clique no pedido.
+let loteAtual = null; // { modo, produto, peca, variantes }
 
-function abrirModalProduzirPeca(pecaId, prodId) {
-    pecaProduzirAtualId = pecaId;
-    const p = (dadosPecasCarregados.produtos || []).find(x => x.id === prodId);
-    if (!p) return;
-    const peca = p.pecas.find(x => x.peca_id === pecaId);
+function variantesDoSimples(p) {
+    if (!Array.isArray(p.variantes) || !p.variantes.length) {
+        p.variantes = [{ variante_id: null, cor: null, livre: Math.max(0, Number(p.estoque) || 0), reservado: 0 }];
+    }
+    p.variantes.forEach(v => { v.chave = v.variante_id ? `v${v.variante_id}` : `s${p.id}`; });
+    return p.variantes;
+}
+
+function abrirModalProduzirPeca(pecaId, prodId, chave = null, qtdSugerida = null) {
+    const p = (dadosPecasCarregados?.produtos || []).find(x => x.id === prodId);
+    const peca = p ? p.pecas.find(x => x.peca_id === pecaId) : null;
     if (!peca) return;
+    abrirModalLote({ modo: 'peca', produto: p, peca, variantes: variantesDaPeca(peca) }, chave, qtdSugerida);
+}
 
-    pecaProduzirObj = peca;
-    pecaProduzirProdObj = p;
+function abrirModalProduzirSimples(prodId, chave = null, qtdSugerida = null) {
+    const p = (dadosPecasCarregados?.produtos || []).find(x => x.id === prodId);
+    if (!p) return;
+    abrirModalLote({ modo: 'simples', produto: p, peca: null, variantes: variantesDoSimples(p) }, chave, qtdSugerida);
+}
 
-    $('modalPecaTitulo').textContent = `Registrar Produção: ${peca.nome}`;
-    const descCores = peca.cores && peca.cores.length
-        ? `Cores: ${peca.cores.map(c => esc(c.cor) + (c.peso_gramas > 0 ? ' (' + (App.num ? App.num(c.peso_gramas, 1) : Number(c.peso_gramas).toFixed(1)) + 'g)' : '')).join(', ')}`
-        : 'Sem cores cadastradas';
-    $('modalPecaSub').textContent = `${descCores} · Produto: ${p.nome} · Faltam imprimir: ${peca.a_imprimir} un`;
+function abrirModalLote(ctx, chave, qtdSugerida) {
+    loteAtual = ctx;
+    const nome = ctx.modo === 'peca' ? ctx.peca.nome : ctx.produto.nome;
+    // Cor padrão: a pedida; senão a que mais falta imprimir; senão a primeira
+    const inicial = ctx.variantes.find(v => v.chave === chave)
+        || [...ctx.variantes].sort((a, b) => (Number(b.a_imprimir) || 0) - (Number(a.a_imprimir) || 0))[0];
 
-    const infoCard = $('modalPecaInfoCard');
-    if (infoCard) {
-        const chipsCoresHtml = peca.cores && peca.cores.length
-            ? peca.cores.map(c => `<span style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;background:var(--surface-3);border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:600;">🎨 ${esc(c.cor || 'Padrão')} ${c.peso_gramas > 0 ? `<b>(${(Number(c.peso_gramas)).toFixed(1)}g)</b>` : ''}</span>`).join(' ')
-            : `<span style="color:var(--text-3);font-size:12px;">Padrão / Única</span>`;
+    $('modalPecaTitulo').textContent = `Registrar impressão: ${nome}`;
+    $('modalPecaSub').textContent = ctx.modo === 'peca'
+        ? `Peça do produto ${ctx.produto.nome} · entra no estoque livre da cor`
+        : 'Produto simples · entra no estoque livre da cor';
 
-        infoCard.innerHTML = `
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <span style="font-weight:700;color:var(--text);font-size:14px;">🧩 ${esc(peca.nome)}</span>
-                <span style="font-size:12px;color:var(--text-3);">Produto: <b>${esc(p.nome)}</b></span>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                ${chipsCoresHtml}
-                <span style="font-size:11.5px;color:var(--text-2);margin-left:auto;">
-                    Saldo bancada: <b>${fmtInt.format(peca.estoque)} un.</b> · Falta imprimir: <b style="color:${peca.a_imprimir > 0 ? 'var(--warning-solid, #d97706)' : 'var(--success-solid, #059669)'};">${fmtInt.format(peca.a_imprimir)} un.</b>
-                </span>
-            </div>
-        `;
-    }
+    const opcoes = ctx.variantes.map(v =>
+        `<option value="${v.chave}" ${v.chave === inicial.chave ? 'selected' : ''}>${esc(nomeCor(v.cor))} · livre ${fmtInt.format(Math.max(0, Number(v.livre) || 0))}${Number(v.a_imprimir) > 0 ? ` · faltam ${fmtInt.format(v.a_imprimir)}` : ''}</option>`).join('');
+    $('modalPecaInfoCard').innerHTML = ctx.variantes.length > 1
+        ? `<label for="modalPecaVariante" style="font-weight:600;">Cor impressa</label><select id="modalPecaVariante">${opcoes}</select>`
+        : `<div style="font-weight:700;">🎨 ${esc(nomeCor(inicial.cor))}</div>`;
+    $('modalPecaVariante')?.addEventListener('change', () => { preencherQtdLote(); atualizarPreviewProducaoPeca(); });
 
-    $('modalPecaQtd').value = peca.a_imprimir > 0 ? peca.a_imprimir : 1;
-
-    // Atalhos rápidos (+1, +2, +4, +8, e o total que falta)
-    const atalhos = [1, 2, 4, 8];
-    if (peca.a_imprimir > 0 && !atalhos.includes(peca.a_imprimir)) {
-        atalhos.push(peca.a_imprimir);
-    }
-    atalhos.sort((a,b) => a - b);
-
-    $('atalhosQtdPeca').innerHTML = atalhos.map(qtd => `
-        <button type="button" class="secundario" style="padding: 3px 12px; font-size: 12px; min-height: 30px; font-weight: 600;" onclick="definirQtdModalProduzirPeca(${qtd})">
-            +${qtd}
-        </button>
-    `).join('');
-
+    preencherQtdLote(qtdSugerida);
     atualizarPreviewProducaoPeca();
     App.modal.abrir('modalProduzirPeca', '#modalPecaQtd');
+}
+
+function varianteDoLote() {
+    if (!loteAtual) return null;
+    const chave = $('modalPecaVariante')?.value;
+    return loteAtual.variantes.find(v => v.chave === chave) || loteAtual.variantes[0];
+}
+
+function preencherQtdLote(qtdSugerida = null) {
+    const v = varianteDoLote();
+    const falta = Number(v?.a_imprimir) || 0;
+    $('modalPecaQtd').value = qtdSugerida || (falta > 0 ? falta : 1);
+    const atalhos = [1, 2, 4, 8];
+    if (falta > 0 && !atalhos.includes(falta)) atalhos.push(falta);
+    atalhos.sort((a, b) => a - b);
+    $('atalhosQtdPeca').innerHTML = atalhos.map(qtd => `
+        <button type="button" class="secundario" style="padding: 3px 12px; font-size: 12px; min-height: 30px; font-weight: 600;" onclick="definirQtdModalProduzirPeca(${qtd})">
+            ${qtd === falta ? `Falta (${qtd})` : `+${qtd}`}
+        </button>
+    `).join('');
 }
 
 function definirQtdModalProduzirPeca(qtd) {
@@ -1396,38 +1481,29 @@ function definirQtdModalProduzirPeca(qtd) {
 }
 window.definirQtdModalProduzirPeca = definirQtdModalProduzirPeca;
 
+// Prévia: filamento estimado pela cor escolhida e o livre novo. A baixa real aparece ao confirmar.
 function atualizarPreviewProducaoPeca() {
-    if (!pecaProduzirObj) return;
+    const v = varianteDoLote();
+    if (!v) return;
     const qtd = Math.max(0, parseInt($('modalPecaQtd')?.value, 10) || 0);
-    const peca = pecaProduzirObj;
+    const base = loteAtual.modo === 'peca' ? loteAtual.peca : loteAtual.produto;
+    const pesoUn = Number(loteAtual.modo === 'peca' ? base.peso_gramas : base.peso_un_gramas) || 0;
+    const totalGramas = pesoUn * qtd;
+    const livre = Math.max(0, Number(v.livre) || 0);
 
-    let pesoUnitario = parseFloat(peca.peca_peso || peca.peso_gramas || 0);
-    if ((!pesoUnitario || pesoUnitario <= 0) && peca.cores && peca.cores.length) {
-        pesoUnitario = peca.cores.reduce((sum, c) => sum + (Number(c.peso_gramas) || 0), 0);
-    }
-
-    const totalGramas = (pesoUnitario * qtd).toFixed(1);
-    const saldoAtual = Number(peca.estoque || 0);
-    const novoSaldo = saldoAtual + qtd;
-
-    const previewEl = $('modalPecaPrevisaoConsumo');
-    if (previewEl) {
-        previewEl.innerHTML = `
-            <span>⚖️ Filamento estimado: <b>${totalGramas > 0 ? totalGramas + 'g' : '—'}</b></span>
-            <span>📦 Novo saldo na bancada: <b>${saldoAtual}</b> ➔ <b style="color:var(--success, #059669);">${novoSaldo} un.</b></span>
-        `;
-    }
-
+    $('modalPecaPrevisaoConsumo').innerHTML = `
+        <span>⚖️ Filamento estimado: <b>${totalGramas > 0 ? (App.num ? App.num(totalGramas, 1) : totalGramas.toFixed(1)) + 'g' : '—'}</b></span>
+        <span>📦 Livre de ${esc(nomeCor(v.cor))}: <b>${livre}</b> ➔ <b style="color:var(--success, #059669);">${livre + qtd} un.</b></span>
+    `;
     const btn = $('btnConfirmarProducaoPeca');
-    if (btn) {
-        btn.textContent = qtd > 0 ? `Adicionar ao Estoque (+${qtd} un)` : 'Adicionar ao Estoque';
-    }
+    if (btn) btn.textContent = qtd > 0 ? `Adicionar ao Estoque (+${qtd} un)` : 'Adicionar ao Estoque';
 }
 window.atualizarPreviewProducaoPeca = atualizarPreviewProducaoPeca;
 
 async function confirmarProducaoPeca() {
-    if (!pecaProduzirAtualId) return;
-    const qtd = parseInt($('modalPecaQtd').value) || 0;
+    const v = varianteDoLote();
+    if (!v) return;
+    const qtd = parseInt($('modalPecaQtd').value, 10) || 0;
     if (qtd <= 0) {
         App.toast('Informe uma quantidade válida maior que zero.', 'erro');
         $('modalPecaQtd').focus();
@@ -1437,19 +1513,35 @@ async function confirmarProducaoPeca() {
     const btn = $('btnConfirmarProducaoPeca');
     btn.disabled = true;
     try {
-        const res = await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST', {
-            peca_id: pecaProduzirAtualId,
-            quantidade: qtd
-        });
-        App.toast(res.mensagem || `+${qtd} peças adicionadas ao estoque!`);
+        let r;
+        if (loteAtual.modo === 'peca') {
+            const corpo = v.variante_id ? { variante_id: v.variante_id } : { peca_id: loteAtual.peca.peca_id };
+            r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST', { ...corpo, quantidade: qtd });
+        } else {
+            const corpo = { produto_id: loteAtual.produto.id };
+            if (v.variante_id) corpo.produto_variante_id = v.variante_id;
+            r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_simples', 'POST', { ...corpo, quantidade: qtd });
+        }
+        avisarProducao(r, `+${qtd} un. no estoque livre.`);
         App.modal.fechar('modalProduzirPeca');
-        carregarPecasFabrica();
-        atualizarContador();
+        await recarregarFabricaEFila();
     } catch (e) {
         App.toast(e.message, 'erro');
     } finally {
         btn.disabled = false;
     }
+}
+
+// Recarrega a bancada e, se a fila estiver aberta, a fila também.
+async function recarregarFabricaEFila() {
+    await carregarPecasFabrica();
+    if (abaAtual === 'imprimir') {
+        filaImpressaoCarregada = dadosPecasCarregados.fila_impressao || [];
+        popularFiltroCoresImprimir();
+        renderizarFilaImpressao();
+        atualizarPillsFila();
+    }
+    atualizarContador();
 }
 
 // Modal: adicionar cor à peça (com gramas de filamento por cor)
@@ -1694,7 +1786,7 @@ async function abrirModalSituacaoProduto(prodId) {
 // Aba O QUE IMPRIMIR (Fila Prática da Impressora 3D)
 // ============================================================
 let filaImpressaoCarregada = [];
-let filtroImprimirUrgencia = '';
+let filtroFilaPill = ''; // '', 'urgentes', 'pecas', 'simples' (pílulas data-filtro-fila)
 
 async function carregarFilaImpressao() {
     try {
@@ -1725,152 +1817,140 @@ function popularFiltroCoresImprimir() {
     if (coresSet.has(corSelecionada)) sel.value = corSelecionada;
 }
 
-function atualizarPillsFila() {
-    const todos = filaImpressaoCarregada.length;
-    const atrasados = filaImpressaoCarregada.filter(x => x.urgencia_tag === 'atrasado').length;
-    const hoje = filaImpressaoCarregada.filter(x => x.urgencia_tag === 'hoje').length;
-    const proximos = filaImpressaoCarregada.filter(x => x.urgencia_tag === 'proximo').length;
-
-    if ($('pillContadorTodos')) $('pillContadorTodos').textContent = fmtInt.format(todos);
-    if ($('pillContadorAtrasados')) $('pillContadorAtrasados').textContent = fmtInt.format(atrasados);
-    if ($('pillContadorHoje')) $('pillContadorHoje').textContent = fmtInt.format(hoje);
-    if ($('pillContadorProximos')) $('pillContadorProximos').textContent = fmtInt.format(proximos);
+function passaPill(item, pill) {
+    if (pill === 'urgentes') return item.urgencia_tag === 'atrasado' || item.urgencia_tag === 'hoje';
+    if (pill === 'pecas') return item.tipo === 'peca';
+    if (pill === 'simples') return item.tipo === 'simples';
+    return true;
 }
 
-function filtrarFilaUrgencia(tag) {
-    filtroImprimirUrgencia = tag;
-    if ($('imprimirFiltroUrgencia')) $('imprimirFiltroUrgencia').value = tag;
+function atualizarPillsFila() {
+    const contar = pill => filaImpressaoCarregada.filter(x => passaPill(x, pill)).length;
+    const pares = [['countPillFilaTodas', ''], ['countPillFilaUrgentes', 'urgentes'], ['countPillFilaPecas', 'pecas'], ['countPillFilaSimples', 'simples']];
+    pares.forEach(([id, pill]) => { if ($(id)) $(id).textContent = fmtInt.format(contar(pill)); });
+}
+
+function filtrarFilaPill(pill) {
+    filtroFilaPill = pill || '';
     document.querySelectorAll('#pillsFiltrosImprimir .pill-filtro').forEach(btn => {
-        btn.classList.toggle('ativo', (btn.dataset.urgencia || '') === tag);
+        btn.classList.toggle('ativo', (btn.dataset.filtroFila || '') === filtroFilaPill);
     });
     renderizarFilaImpressao();
+}
+
+// O select "Prioridade / Prazo" filtra pela urgência exata
+function filtrarFilaUrgencia(tag) {
+    if ($('imprimirFiltroUrgencia')) $('imprimirFiltroUrgencia').value = tag || '';
+    renderizarFilaImpressao();
+}
+
+function textoPrazo(item) {
+    const d = item.dias_para_entrega;
+    if (item.urgencia_tag === 'atrasado') {
+        return `<span class="chip-prioridade atrasado" title="Entrega vencida">🚨 Atrasado${d !== null && d !== undefined ? ` (${Math.abs(d)}d)` : ''}</span>`;
+    }
+    if (item.urgencia_tag === 'hoje') {
+        return `<span class="chip-prioridade hoje" title="Entrega hoje ou amanhã">⚡ ${d === 0 ? 'Hoje' : 'Amanhã'}</span>`;
+    }
+    if (item.urgencia_tag === 'proximo' && d !== null && d !== undefined) {
+        return `<span class="chip-prioridade proximo" title="Dias até a entrega">📅 ${d} dia${d === 1 ? '' : 's'}</span>`;
+    }
+    return `<span class="chip-prioridade normal" title="Sem data de entrega (produção para estoque)">📦 Estoque</span>`;
 }
 
 function renderizarFilaImpressao() {
     const busca = App.normalizar(($('imprimirBusca')?.value || '').trim());
     const corFiltro = ($('imprimirFiltroCor')?.value || '').trim().toLowerCase();
-    const urgFiltro = filtroImprimirUrgencia || ($('imprimirFiltroUrgencia')?.value || '').trim();
+    const urgFiltro = ($('imprimirFiltroUrgencia')?.value || '').trim();
     const tipoFiltro = ($('imprimirFiltroTipo')?.value || '').trim();
 
     const itensFiltrados = filaImpressaoCarregada.filter(item => {
         if (busca) {
-            const texto = App.normalizar(`${item.peca_nome} ${item.produto_nome} ${item.cor}`);
+            const texto = App.normalizar(`${item.peca_nome} ${item.produto_nome} ${item.cor || ''}`);
             if (!texto.includes(busca)) return false;
         }
         if (corFiltro && String(item.cor || '').toLowerCase() !== corFiltro) return false;
         if (urgFiltro && item.urgencia_tag !== urgFiltro) return false;
         if (tipoFiltro && item.tipo !== tipoFiltro) return false;
+        if (!passaPill(item, filtroFilaPill)) return false;
         return true;
     });
 
     const grid = $('gridFilaImpressao');
     if (!grid) return;
 
-    // Resumo de produção
     const totalItens = itensFiltrados.length;
     const totalPecas = itensFiltrados.reduce((s, x) => s + (Number(x.quantidade_a_imprimir) || 0), 0);
     const totalSegundos = itensFiltrados.reduce((s, x) => s + (Number(x.tempo_total_segundos) || 0), 0);
     const totalPeso = itensFiltrados.reduce((s, x) => s + (Number(x.peso_total_gramas) || 0), 0);
-
-    let tempoFmt = '00:00:00';
-    if (totalSegundos > 0) {
-        const h = Math.floor(totalSegundos / 3600);
-        const m = Math.floor((totalSegundos % 3600) / 60);
-        tempoFmt = `${h}h ${m}m`;
-    }
+    const tempoFmt = totalSegundos > 0 ? `${Math.floor(totalSegundos / 3600)}h ${Math.floor((totalSegundos % 3600) / 60)}m` : '';
 
     if ($('imprimirResumo')) {
         $('imprimirResumo').innerHTML = `
-            <span>📋 <b>${fmtInt.format(totalItens)}</b> modelos na fila</span>
+            <span>📋 <b>${fmtInt.format(totalItens)}</b> linha(s) na fila (peça + cor)</span>
             <span class="ponto-sep">·</span>
-            <span>🖨️ <b>${fmtInt.format(totalPecas)}</b> impressões totais</span>
-            ${totalSegundos > 0 ? `<span class="ponto-sep">·</span><span>⏱️ <b>${tempoFmt}</b> de máquina</span>` : ''}
+            <span>🖨️ <b>${fmtInt.format(totalPecas)}</b> impressões</span>
+            ${tempoFmt ? `<span class="ponto-sep">·</span><span>⏱️ <b>${tempoFmt}</b> de máquina</span>` : ''}
             ${totalPeso > 0 ? `<span class="ponto-sep">·</span><span>⚖️ <b>${(App.num ? App.num(totalPeso, 1) : totalPeso.toFixed(1))}g</b> de filamento</span>` : ''}
         `;
     }
 
     if (!itensFiltrados.length) {
-        grid.innerHTML = `<tr><td colspan="7">${App.estadoVazio('🎉', 'Fila de Impressão Vazia!', 'Não há peças ou produtos pendentes de impressão para os filtros selecionados.')}</td></tr>`;
+        grid.innerHTML = `<tr><td colspan="7">${App.estadoVazio('🎉', 'Fila de impressão vazia!', 'Não há peças ou produtos pendentes de impressão para os filtros selecionados.')}</td></tr>`;
         return;
     }
 
+    // Colunas na ordem do cabeçalho: Item · O que imprimir · Cor · Prazo & pedidos · Tempo · A imprimir · Ação
     grid.innerHTML = itensFiltrados.map((item, idx) => {
-        let chipPrioridade = '';
-        if (item.urgencia_tag === 'atrasado') {
-            chipPrioridade = `<span class="chip-prioridade atrasado" title="Entrega vencida">🚨 Atrasado (${Math.abs(item.dias_para_entrega)}d)</span>`;
-        } else if (item.urgencia_tag === 'hoje') {
-            chipPrioridade = `<span class="chip-prioridade hoje" title="Entrega prometida para hoje">⚡ Hoje</span>`;
-        } else if (item.urgencia_tag === 'proximo') {
-            chipPrioridade = `<span class="chip-prioridade proximo" title="Entrega nos próximos 3 dias">📅 ${item.dias_para_entrega} dias</span>`;
-        } else {
-            chipPrioridade = `<span class="chip-prioridade normal" title="Planejamento de produção">📦 Estoque/Normal</span>`;
-        }
-
         const fotoThumb = item.foto
             ? `<img src="${esc(item.foto)}" alt="" class="bancada-thumb" style="width:42px;height:42px;border-radius:6px;object-fit:cover;cursor:pointer;" onclick="${item.tipo === 'simples' ? `abrirUploadFotoProduto(${item.produto_id})` : `abrirUploadFotoPecaDirect(${item.peca_id})`}">`
             : `<div class="bancada-thumb-placeholder" style="width:42px;height:42px;border-radius:6px;font-size:16px;">${item.tipo === 'simples' ? '📦' : '🧩'}</div>`;
 
-        const chipCor = item.cor
-            ? `<div class="chip-cor-peca" style="margin:0;display:inline-flex;">
-                 <span class="badge-cor-min" style="background:${corHex(item.cor)};"></span>
-                 <span class="nome-cor-chip"><b>${esc(item.cor)}</b></span>
+        const chipCor = `<div class="chip-cor-peca" style="margin:0;display:inline-flex;">
+                 <span class="badge-cor-min" style="background:${item.cor ? corHex(item.cor) : 'var(--surface-3)'};"></span>
+                 <span class="nome-cor-chip"><b>${esc(nomeCor(item.cor))}</b></span>
                  ${item.peso_unitario_gramas > 0 ? `<span class="peso-cor-chip">${(App.num ? App.num(item.peso_unitario_gramas, 1) : Number(item.peso_unitario_gramas).toFixed(1))}g/un</span>` : ''}
-               </div>`
-            : `<span style="color:var(--text-3);font-size:12px;">Padrão</span>`;
+               </div>`;
+        const pesoTotal = item.peso_total_gramas > 0 ? `<div style="font-size:11px;color:var(--text-3);">⚖️ ${(App.num ? App.num(item.peso_total_gramas, 1) : Number(item.peso_total_gramas).toFixed(1))}g no total</div>` : '';
 
         const subItem = item.tipo === 'simples'
             ? `<span style="color:var(--primary);font-weight:600;">Produto simples (1 impressão direta)</span>`
-            : `<span>Componente de: <b>${esc(item.produto_nome)}</b> (${item.unidades_por_produto} un/produto)</span>`;
+            : `<span>Peça de: <b>${esc(item.produto_nome)}</b> (${item.unidades_por_produto} un/produto)</span>`;
 
-        const tempoTotal = item.tempo_total_formatado ? `<div style="font-size:12px;color:var(--text-2);">Total: ⏱️ <b>${item.tempo_total_formatado}</b></div>` : '';
-        const tempoUnit = item.tempo_unitario_formatado ? `<div style="font-size:11px;color:var(--text-3);">⏱️ ${item.tempo_unitario_formatado}/un</div>` : '';
-
-        const pesoTotal = item.peso_total_gramas > 0 ? `<div style="font-size:11px;color:var(--text-3);">⚖️ ${(App.num ? App.num(item.peso_total_gramas, 1) : Number(item.peso_total_gramas).toFixed(1))}g filamento</div>` : '';
+        const nPedidos = Array.isArray(item.pedidos) ? new Set(item.pedidos.map(x => x.pedido_id)).size : 0;
+        const pedidosTxt = nPedidos ? `<div style="font-size:11.5px;color:var(--text-2);margin-top:2px;">📋 ${nPedidos} pedido${nPedidos > 1 ? 's' : ''} · precisa ${fmtInt.format(item.necessario_pedidos)} · livre ${fmtInt.format(item.estoque_atual)}</div>` : '';
 
         return `
             <tr class="linha-fila-item ${item.urgencia_tag === 'atrasado' ? 'linha-urgente' : ''}">
                 <td style="text-align: center;">
                     <div style="font-size: 13px; font-weight:700; color:var(--text-3);">#${idx + 1}</div>
-                    ${chipPrioridade}
-                    <div style="font-size:11px;color:var(--text-3);margin-top:2px;">${item.proxima_entrega ? App.data(item.proxima_entrega) : '—'}</div>
                 </td>
                 <td>
                     <div style="display:flex;gap:10px;align-items:center;">
                         ${fotoThumb}
                         <div>
-                            <div style="font-weight:700;font-size:14px;color:var(--text-1);cursor:pointer;" onclick="abrirModalSituacaoProduto(${item.produto_id})">
-                                ${esc(item.peca_nome)}
-                            </div>
-                            <div style="font-size:12px;color:var(--text-2);margin-top:2px;">
-                                ${subItem}
-                            </div>
+                            <div style="font-weight:700;font-size:14px;color:var(--text-1);cursor:pointer;" onclick="abrirModalSituacaoProduto(${item.produto_id})">${esc(item.peca_nome)}</div>
+                            <div style="font-size:12px;color:var(--text-2);margin-top:2px;">${subItem}</div>
                         </div>
                     </div>
                 </td>
+                <td>${chipCor}${pesoTotal}</td>
                 <td>
-                    ${chipCor}
-                    ${pesoTotal}
+                    ${textoPrazo(item)}
+                    <div style="font-size:11px;color:var(--text-3);margin-top:2px;">${item.proxima_entrega ? App.data(item.proxima_entrega) : 'sem data'}</div>
+                    ${pedidosTxt}
                 </td>
                 <td class="num">
+                    ${item.tempo_total_formatado ? `<div style="font-size:12px;color:var(--text-2);">⏱️ <b>${item.tempo_total_formatado}</b></div>` : '—'}
+                    ${item.tempo_unitario_formatado ? `<div style="font-size:11px;color:var(--text-3);">${item.tempo_unitario_formatado}/un</div>` : ''}
+                </td>
+                <td style="text-align:center;">
                     <span class="badge-falta-imprimir-grande" title="Quantidade que precisa ser impressa">${fmtInt.format(item.quantidade_a_imprimir)}</span>
-                    <span style="font-size:11.5px;color:var(--text-3);display:block;margin-top:2px;">unidades</span>
                 </td>
-                <td class="num">
-                    <span style="font-weight:600;font-size:13px;">${fmtInt.format(item.estoque_atual)}</span> un
-                    <small style="display:block;color:var(--text-3);font-size:11px;">necessário: ${fmtInt.format(item.necessario_pedidos)}</small>
-                </td>
-                <td class="num">
-                    ${tempoTotal}
-                    ${tempoUnit}
-                </td>
-                <td class="num" style="white-space:nowrap;">
+                <td class="num nao-imprimir" style="white-space:nowrap;">
                     <div style="display:flex;gap:6px;justify-content:flex-end;align-items:center;">
-                        <button type="button" class="btn-step mais" style="width:auto;padding:5px 12px;font-size:13px;font-weight:700;border-radius:6px;" onclick="produzirItemFilaRapido('${item.tipo}', ${item.id}, 1)" title="Marcar +1 peça impressa na máquina (+1 feito)">
-                            +1 Feito
-                        </button>
-                        <button type="button" class="secundario pequeno" style="padding:4px 8px;font-size:11.5px;min-height:30px;" onclick="produzirItemFilaLote('${item.tipo}', ${item.id}, ${item.produto_id}, ${item.quantidade_a_imprimir}, '${esc(item.peca_nome)}')" title="Registrar lote completo ou personalizado">
-                            + Lote
-                        </button>
+                        <button type="button" class="btn-step mais" style="width:auto;padding:5px 12px;font-size:13px;font-weight:700;border-radius:6px;" onclick="produzirItemFilaRapido('${esc(item.id)}', 1)" title="Saiu +1 da impressora (vai ao estoque livre desta cor)">+1 Feito</button>
+                        <button type="button" class="secundario pequeno" style="padding:4px 8px;font-size:11.5px;min-height:30px;" onclick="produzirItemFilaLote('${esc(item.id)}')" title="Registrar um lote desta cor">+ Lote</button>
                     </div>
                 </td>
             </tr>
@@ -1878,62 +1958,53 @@ function renderizarFilaImpressao() {
     }).join('');
 }
 
-async function produzirItemFilaRapido(tipo, id, delta) {
+function itemDaFila(id) {
+    return filaImpressaoCarregada.find(x => x.id === id) || null;
+}
+
+// +1 Feito: vai ao estoque livre da cor da linha (nunca a um pedido sozinho)
+async function produzirItemFilaRapido(id, delta) {
+    const item = itemDaFila(id);
+    if (!item) return;
     try {
-        if (tipo === 'simples') {
-            const r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_simples', 'POST', {
-                produto_id: id,
+        let r;
+        if (item.tipo === 'simples') {
+            r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_simples', 'POST', {
+                produto_id: item.produto_id,
+                produto_variante_id: item.variante_id,
                 quantidade: delta
             });
-            App.toast(r.mensagem || `+${delta} produto impresso!`);
         } else {
-            const r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST', {
-                peca_id: id,
+            r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_peca', 'POST', {
+                variante_id: item.variante_id,
                 quantidade: delta
             });
-            App.toast(r.mensagem || `+${delta} peça impressa! Filamento descontado.`);
         }
-        await carregarPecasFabrica();
-        if (abaAtual === 'imprimir') {
-            filaImpressaoCarregada = dadosPecasCarregados.fila_impressao || [];
-            renderizarFilaImpressao();
-            atualizarPillsFila();
-        }
-        atualizarContador();
+        avisarProducao(r, `+${delta} de ${item.peca_nome} ${nomeCor(item.cor)}.`);
+        await recarregarFabricaEFila();
     } catch (e) {
         App.toast(e.message, 'erro');
     }
 }
 
-async function produzirSimplesRapido(prodId, qtd) {
+async function produzirSimplesRapido(prodId, qtd, varianteId = null) {
     try {
-        const r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_simples', 'POST', {
-            produto_id: prodId,
-            quantidade: qtd
-        });
-        App.toast(r.mensagem || `+${qtd} unidade(s) impressa(s)!`);
-        await carregarPecasFabrica();
-        if (abaAtual === 'imprimir') {
-            filaImpressaoCarregada = dadosPecasCarregados.fila_impressao || [];
-            renderizarFilaImpressao();
-            atualizarPillsFila();
-        }
-        atualizarContador();
+        const corpo = { produto_id: prodId, quantidade: qtd };
+        if (varianteId) corpo.produto_variante_id = varianteId;
+        const r = await App.api('api/fabrica_pecas.php?acao=registrar_producao_simples', 'POST', corpo);
+        avisarProducao(r, `+${qtd} unidade(s) no estoque livre.`);
+        await recarregarFabricaEFila();
     } catch (e) {
         App.toast(e.message, 'erro');
     }
 }
 
-function produzirItemFilaLote(tipo, id, prodId, qtdFalta, nome) {
-    if (tipo === 'simples') {
-        const val = prompt(`Quantas unidades de "${nome}" foram impressas?`, String(qtdFalta || 1));
-        const num = parseInt(val, 10);
-        if (num && num > 0) {
-            produzirSimplesRapido(id, num);
-        }
-    } else {
-        abrirModalProduzirPeca(id, prodId);
-    }
+function produzirItemFilaLote(id) {
+    const item = itemDaFila(id);
+    if (!item) return;
+    const chave = `v${item.variante_id}`;
+    if (item.tipo === 'simples') abrirModalProduzirSimples(item.produto_id, chave, item.quantidade_a_imprimir);
+    else abrirModalProduzirPeca(item.peca_id, item.produto_id, chave, item.quantidade_a_imprimir);
 }
 
 // ============================================================
@@ -1972,14 +2043,15 @@ if ($('btnImprimirLimparFiltros')) {
         if ($('imprimirBusca')) $('imprimirBusca').value = '';
         if ($('imprimirFiltroCor')) $('imprimirFiltroCor').value = '';
         if ($('imprimirFiltroTipo')) $('imprimirFiltroTipo').value = '';
-        filtrarFilaUrgencia('');
+        if ($('imprimirFiltroUrgencia')) $('imprimirFiltroUrgencia').value = '';
+        filtrarFilaPill('');
     });
 }
 if ($('btnImprimirAtualizar')) $('btnImprimirAtualizar').addEventListener('click', carregarFilaImpressao);
 if ($('btnImprimirGuiaFila')) $('btnImprimirGuiaFila').addEventListener('click', () => window.print());
 
 document.querySelectorAll('#pillsFiltrosImprimir .pill-filtro').forEach(btn => {
-    btn.addEventListener('click', () => filtrarFilaUrgencia(btn.dataset.urgencia || ''));
+    btn.addEventListener('click', () => filtrarFilaPill(btn.dataset.filtroFila || ''));
 });
 
 // Eventos da aba de Peças
@@ -2024,6 +2096,10 @@ if ($('modalNovaCorPeso')) {
 if ($('btnConfirmarMontarModal')) {
     $('btnConfirmarMontarModal').addEventListener('click', confirmarMontarModal);
 }
+$('modalMontarCor')?.addEventListener('change', () => {
+    const p = (dadosPecasCarregados?.produtos || []).find(x => x.id === produtoAtualMontarId);
+    if (p) preencherMontagemDaCor(p);
+});
 if ($('modalMontarQtd')) {
     $('modalMontarQtd').addEventListener('keydown', e => { if (e.key === 'Enter') confirmarMontarModal(); });
 }
@@ -2039,7 +2115,6 @@ if ($('modalMontarProduto')) {
 }
 
 // Tornar funções globais para onclick nos botões da tabela e modais
-window.abrirUploadFotoCor = abrirUploadFotoCor;
 window.abrirUploadFotoPecaDirect = abrirUploadFotoPecaDirect;
 window.abrirUploadFotoProduto = abrirUploadFotoProduto;
 window.abrirModalAjusteInventarioPeca = abrirModalAjusteInventarioPeca;
@@ -2049,9 +2124,9 @@ window.removerCorDaPeca = removerCorDaPeca;
 window.abrirModalGerenciarPecas = abrirModalGerenciarPecas;
 window.abrirModalMontarProduto = abrirModalMontarProduto;
 window.confirmarMontarModal = confirmarMontarModal;
-window.ajustarPeca = ajustarPeca;
-window.definirSaldoPeca = definirSaldoPeca;
-window.montarAgora = montarAgora;
+window.ajustarVariante = ajustarVariante;
+window.definirSaldoVariante = definirSaldoVariante;
+window.abrirModalProduzirSimples = abrirModalProduzirSimples;
 window.filtrarBancada = filtrarBancada;
 
 // Novas funções da fila e situação
@@ -2059,6 +2134,7 @@ window.abrirModalSituacaoProduto = abrirModalSituacaoProduto;
 window.carregarFilaImpressao = carregarFilaImpressao;
 window.renderizarFilaImpressao = renderizarFilaImpressao;
 window.filtrarFilaUrgencia = filtrarFilaUrgencia;
+window.filtrarFilaPill = filtrarFilaPill;
 window.produzirItemFilaRapido = produzirItemFilaRapido;
 window.produzirSimplesRapido = produzirSimplesRapido;
 window.produzirItemFilaLote = produzirItemFilaLote;

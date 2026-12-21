@@ -347,6 +347,8 @@ td.col-acoes { width: 1%; white-space: nowrap; }
 .msg.ok::before { content: '✓'; background: var(--success-solid); }
 .msg.erro { border-left-color: var(--danger-solid); }
 .msg.erro::before { content: '!'; background: var(--danger-solid); }
+.msg.aviso, .msg.alerta { border-left-color: var(--warning-solid); background: var(--warning-bg); font-weight: 600; }
+.msg.aviso::before, .msg.alerta::before { content: '!'; background: var(--warning-solid); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 
 /* avisos fixos dentro do conteúdo (não toast) */
@@ -3681,3 +3683,53 @@ td.contato a:hover { color: var(--primary); }
     .fantasma-acoes select { max-width: none; flex-basis: 100%; }
     .fantasma-acoes button { flex: 1 1 auto; }
 }
+
+/* Bancada por cor (onda 1): cada cor da peça tem a sua linha com − / + */
+.peca-variantes {
+    display: grid;
+    gap: 6px;
+    padding-top: 6px;
+}
+.linha-variante-peca {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+}
+.linha-variante-peca .nome-variante {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--text);
+    min-width: 90px;
+}
+.linha-variante-peca .saldos-variante {
+    font-size: 12px;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+}
+.linha-variante-peca .saldos-variante .falta { color: #dc2626; font-weight: 700; }
+.linha-variante-peca .acoes-variante {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+}
+@media (max-width: 640px) {
+    .linha-variante-peca .acoes-variante { margin-left: 0; width: 100%; }
+}
+.aviso-filamento-negativo {
+    font-weight: 700;
+    color: #dc2626;
+}
+/* Barra de abas no celular: rola de lado em vez de alargar a página inteira */
+.abas {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+}
+.abas .aba { flex: none; white-space: nowrap; }

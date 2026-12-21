@@ -436,6 +436,11 @@ require __DIR__ . '/includes/header.php';
             </button>
         </div>
         <div class="modal-corpo">
+            <div id="modalMontarCorWrap" hidden style="margin-bottom: 12px;">
+                <label for="modalMontarCor">Cor do produto</label>
+                <select id="modalMontarCor"></select>
+                <p id="modalMontarGargalo" class="modal-sub" style="margin: 4px 0 0;"></p>
+            </div>
             <div class="modal-montar-resumo" id="modalMontarResumo"></div>
             <div style="margin-top: 12px;">
                 <label for="modalMontarQtd" style="text-align: center;">Quantidade a montar</label>
@@ -443,7 +448,7 @@ require __DIR__ . '/includes/header.php';
                 <div class="atalhos" id="atalhosMontarQtd" style="margin-top: 8px; justify-content: center;"></div>
             </div>
             <p class="vazio" style="margin: 12px 0 0; font-size: 12px; line-height: 1.4;">
-                ℹ️ Ao confirmar, as peças necessárias serão deduzidas do estoque e as unidades montadas serão adicionadas ao estoque do produto acabado.
+                ℹ️ Ao confirmar, as peças da cor escolhida saem do estoque livre e as unidades montadas entram no estoque livre do produto. Nada vai para pedido sozinho.
             </p>
         </div>
         <div class="modal-rodape">
