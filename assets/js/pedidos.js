@@ -3,9 +3,11 @@ let pedidos = [];
 let soAtrasados = false; // cartão "Atrasados": prazo vencido e ainda não pronto
 const estaAtrasado = p => ['aberto', 'em_producao'].includes(p.status) && App.diasAte(p.data_entrega_prometida) < 0;
 
-const STATUS = { aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
+const STATUS = { aguardando_cliente: 'Aguardando cliente', aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
 const STATUS_ESTOQUE = { ...STATUS, aberto: 'Aberta', pronto: 'Pronta', entregue: 'Concluída', cancelado: 'Cancelada' };
 const $ = id => document.getElementById(id);
+// Encomenda (ou pedido aguardando o cliente) nunca recebe peça pronta do estoque.
+const semEstoquePronto = p => p.status === 'aguardando_cliente' || p.origem === 'encomenda';
 
 async function carregar() {
     const params = new URLSearchParams();
@@ -44,7 +46,7 @@ function acoes(p) {
     `);
 
     // 2.5 Botão Vincular Estoque Rápido (se houver estoque pronto para atender este pedido)
-    const temEstoqueParaAlocar = !estoque && !finalizado && p.itens.some(i => {
+    const temEstoqueParaAlocar = !estoque && !finalizado && !semEstoquePronto(p) && p.itens.some(i => {
         const falta = Number(i.quantidade) - Number(i.quantidade_produzida || 0);
         const est = Number(i.livre_da_cor ?? i.produto_estoque ?? 0);
         return falta > 0 && est > 0;
@@ -58,6 +60,13 @@ function acoes(p) {
     }
 
     // 3. Ações de Mudança de Status Rápido
+    if (p.status === 'aguardando_cliente') {
+        b.push(`
+            <button type="button" class="btn-acao concluir" data-tip="Aprovar: o cliente aceitou, entra na produção" aria-label="Aprovar pedido" onclick="mudarStatus(${p.id}, 'aprovar')">
+                ${App.icone('concluir')}
+            </button>
+        `);
+    }
     if (p.status === 'pronto') {
         const dica = estoque ? 'Concluir (enviar ao estoque)' : 'Marcar como entregue';
         b.push(`
@@ -102,6 +111,7 @@ function acoes(p) {
 }
 
 function renderizarKpis() {
+    const aguardando = pedidos.filter(p => p.status === 'aguardando_cliente').length;
     const totalAbertos = pedidos.filter(p => p.status === 'aberto').length;
     const emProducao = pedidos.filter(p => p.status === 'em_producao').length;
     const prontos = pedidos.filter(p => p.status === 'pronto').length;
@@ -111,6 +121,7 @@ function renderizarKpis() {
     const filtroAtual = soAtrasados ? 'atrasados' : $('filtroStatus').value;
 
     const cards = [
+        ...(aguardando > 0 || filtroAtual === 'aguardando_cliente' ? [{ rotulo: 'Aguardando cliente', valor: aguardando, status: 'aguardando_cliente', cls: 'kpi-alerta', icone: '🕓' }] : []),
         { rotulo: 'Em Aberto', valor: totalAbertos, status: 'aberto', cls: 'kpi-aberto', icone: '⏳' },
         { rotulo: 'Em Produção', valor: emProducao, status: 'em_producao', cls: 'kpi-producao', icone: '⚡' },
         { rotulo: 'Prontos para Entrega', valor: prontos, status: 'pronto', cls: 'kpi-pronto', icone: '✨' },
@@ -384,7 +395,7 @@ async function verDetalhes(id) {
 
     // Botão de Vincular Todo o Estoque Disponível
     detalheAtual = p;
-    const podeAlocarAlgo = !estoque && !finalizado && p.itens.some(it => {
+    const podeAlocarAlgo = !estoque && !finalizado && !semEstoquePronto(p) && p.itens.some(it => {
         const falta = Number(it.quantidade) - Number(it.quantidade_produzida || 0);
         const est = Number(it.livre_da_cor ?? it.produto_estoque ?? 0);
         return falta > 0 && est > 0;
@@ -451,7 +462,7 @@ async function verDetalhes(id) {
         const extrasHtml = extras.length ? `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:6px;">${extras.join('')}</div>` : '';
 
         let celulaAcao = '';
-        if (qRestante > 0 && qEstDisponivel > 0 && !finalizado) {
+        if (qRestante > 0 && qEstDisponivel > 0 && !finalizado && !semEstoquePronto(p)) {
             const maxAlocar = Math.min(qRestante, qEstDisponivel);
             celulaAcao = `
                 <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
@@ -551,6 +562,12 @@ async function verDetalhes(id) {
 
     $('detBtnImprimir').onclick = () => imprimirPedido(p.id);
 
+    $('detBtnAprovar').hidden = p.status !== 'aguardando_cliente';
+    $('detBtnAprovar').onclick = () => {
+        App.modal.fechar('modalDetalhesPedido');
+        mudarStatus(p.id, 'aprovar');
+    };
+
     App.modal.abrir('modalDetalhesPedido');
 }
 
@@ -575,6 +592,7 @@ async function mudarStatus(id, acao) {
     const textos = {
         entregar: [estoque ? 'Concluir ordem' : 'Marcar como entregue', estoque ? `Concluir ${nome}? As peças são consideradas enviadas ao estoque.` : `Confirmar a entrega do pedido #${id}?`, estoque ? 'Concluir' : 'Confirmar entrega', false],
         cancelar: ['Cancelar', `Cancelar ${nome}? A produção já registrada continua nos relatórios.`, 'Cancelar ' + (estoque ? 'ordem' : 'pedido'), true],
+        aprovar: ['Aprovar pedido', `Aprovar ${nome}? O cliente aceitou e o pedido entra na fila de produção. Nenhuma peça pronta do estoque é reservada.`, 'Aprovar', false],
         reabrir: ['Reabrir', `Reabrir ${nome}? O status volta a refletir a produção.`, 'Reabrir', false],
     }[acao];
     if (!await App.confirmar(textos[1], { titulo: textos[0], botao: textos[2], perigo: textos[3] })) return;

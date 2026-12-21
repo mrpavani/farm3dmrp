@@ -347,6 +347,7 @@ if ($method === 'GET') {
 // O pedido é registrado em nome do usuário logado.
 // Body: {
 //   tipo: "venda" (padrão) | "estoque"  -> estoque = produção sem cliente
+//   aguardar_cliente: true  -> (venda) nasce aguardando o cliente aceitar
 //   cliente_id: 1 (ou cliente_novo: {...})  -> obrigatório só em "venda",
 //   data_pedido: "2026-09-16",
 //   data_entrega_prometida: "2026-09-25",
@@ -367,8 +368,8 @@ if ($method === 'POST') {
         $clienteId = resolverCliente($pdo, $b, $tipo);
 
         $stmt = $pdo->prepare("
-            INSERT INTO pedidos (tipo, cliente_id, usuario_id, data_pedido, data_entrega_prometida, observacoes)
-            VALUES (:tipo, :cliente_id, :usuario_id, :data_pedido, :data_entrega_prometida, :observacoes)
+            INSERT INTO pedidos (tipo, cliente_id, usuario_id, data_pedido, data_entrega_prometida, observacoes, status)
+            VALUES (:tipo, :cliente_id, :usuario_id, :data_pedido, :data_entrega_prometida, :observacoes, :status)
         ");
         $stmt->execute([
             'tipo' => $tipo,
@@ -377,6 +378,8 @@ if ($method === 'POST') {
             'data_pedido' => $b['data_pedido'],
             'data_entrega_prometida' => $b['data_entrega_prometida'],
             'observacoes' => $b['observacoes'] ?? null,
+            // Pedido de cliente que ainda vai aceitar: fica fora da produção até alguém aprovar
+            'status' => $tipo === 'venda' && !empty($b['aguardar_cliente']) ? 'aguardando_cliente' : 'aberto',
         ]);
         $pedidoId = (int) $pdo->lastInsertId();
 
@@ -539,6 +542,8 @@ if ($method === 'PUT') {
 //   entregar -> só pedidos "pronto" (tudo produzido); dá baixa no reservado
 //   cancelar -> qualquer pedido que não esteja entregue; a reserva volta ao livre
 //   reabrir  -> pedidos entregues/cancelados voltam ao status de produção
+//              (encomenda nunca aprovada volta a aguardando_cliente)
+//   aprovar  -> aguardando_cliente vira aberto; grava quem e quando; não reserva nada
 //   alocar_estoque_item {pedido_item_id, quantidade?} -> reserva do livre da cor do item
 //   desalocar_estoque_item {pedido_item_id, quantidade?} -> devolve ao livre o que veio do estoque
 //   alocar_estoque_pedido -> reserva do livre para todos os itens pendentes do pedido
@@ -579,6 +584,10 @@ if ($method === 'PATCH') {
             case 'reabrir':
                 reabrirPedido($pdo, $id, $uid);
                 break;
+            case 'aprovar':
+                aprovarPedido($pdo, $id, $uid);
+                $msgRetorno = 'Pedido aprovado: entrou na produção.';
+                break;
             case 'alocar_estoque_item':
                 $msgRetorno = alocarParaItem($pdo, $itemDestePedido(), $qtdPedida, $uid)['mensagem'];
                 break;
@@ -611,7 +620,7 @@ if ($method === 'PATCH') {
                 $msgRetorno = "Neste pedido, $nomeDe foi trocado por $nomePara.";
                 break;
             default:
-                throw new Exception('Ação inválida. Use entregar, cancelar, reabrir, alocar_estoque_item, desalocar_estoque_item, alocar_estoque_pedido, devolver_livre ou trocar_cor_item.');
+                throw new Exception('Ação inválida. Use aprovar, entregar, cancelar, reabrir, alocar_estoque_item, desalocar_estoque_item, alocar_estoque_pedido, devolver_livre ou trocar_cor_item.');
         }
 
         $novo = (string) $pdo->query('SELECT status FROM pedidos WHERE id = ' . $id)->fetchColumn();

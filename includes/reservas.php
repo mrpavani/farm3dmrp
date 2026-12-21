@@ -136,7 +136,8 @@ function alocarParaItem(PDO $pdo, int $pedidoItemId, ?int $qtd, ?int $usuarioId)
     return emTransacao($pdo, function () use ($pdo, $pedidoItemId, $qtd, $usuarioId) {
         $item = itemComProduto($pdo, $pedidoItemId);
         $pedido = pedidoTravado($pdo, (int) $item['pedido_id']);
-        if (!in_array($pedido['status'], STATUS_VIVOS, true) && $pedido['status'] !== 'aguardando_cliente') {
+        if ($m = motivoSemEstoquePronto($pedido)) throw new Exception($m);
+        if (!in_array($pedido['status'], STATUS_VIVOS, true)) {
             throw new Exception("Pedido {$pedido['status']} não pode receber estoque. Reabra-o primeiro.");
         }
         if ($m = motivoSemEstoquePronto($pedido)) throw new Exception($m);
@@ -313,6 +314,11 @@ function reabrirPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): string {
         }
         if ($pedido['status'] === 'cancelado') {
             $pdo->prepare('UPDATE pedido_itens SET quantidade_produzida = 0, quantidade_estoque = 0 WHERE pedido_id = :p')->execute(['p' => $pedidoId]);
+            // Encomenda que ninguém aprovou volta a esperar o cliente
+            if (($pedido['origem'] ?? '') === 'encomenda' && ($pedido['aprovado_em'] ?? null) === null) {
+                $pdo->prepare("UPDATE pedidos SET status = 'aguardando_cliente' WHERE id = :id")->execute(['id' => $pedidoId]);
+                return 'aguardando_cliente';
+            }
         }
         return recalcularStatusPedido($pdo, $pedidoId, true);
     });
@@ -370,6 +376,79 @@ function excluirPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): void {
             foreach (itensDoPedido($pdo, $pedidoId) as $it) devolverTudoDoItem($pdo, (int) $it['id'], "Exclusão do pedido #$pedidoId", $usuarioId);
         }
         $pdo->prepare('DELETE FROM pedidos WHERE id = :id')->execute(['id' => $pedidoId]);
+    });
+}
+
+// ------------------------------------------------------------------
+// Encomenda e aprovação (Task 20)
+// ------------------------------------------------------------------
+
+// Pedido que veio de fora (loja): nasce aguardando o cliente, não toca no estoque e é um só
+// por id_externo. $dados: cliente_id ou cliente_novo, data_pedido, data_entrega_prometida,
+// observacoes, itens [{produto_id, quantidade, produto_variante_id?, cor_variacao?}].
+function criarEncomenda(PDO $pdo, array $dados, ?string $idExterno, ?int $usuarioId): int {
+    $idExterno = $idExterno !== null && trim($idExterno) !== '' ? mb_substr(trim($idExterno), 0, 64) : null;
+    $itens = is_array($dados['itens'] ?? null) ? $dados['itens'] : [];
+    if (!$itens) throw new Exception('A encomenda precisa ter ao menos um item.');
+    foreach ($itens as $i) {
+        if ((int) ($i['produto_id'] ?? 0) <= 0 || (int) ($i['quantidade'] ?? 0) <= 0) throw new Exception('Cada item precisa de produto e quantidade.');
+    }
+    $existente = function () use ($pdo, $idExterno): ?int {
+        if ($idExterno === null) return null;
+        $st = $pdo->prepare('SELECT id FROM pedidos WHERE id_externo = :x');
+        $st->execute(['x' => $idExterno]);
+        $id = $st->fetchColumn();
+        return $id === false ? null : (int) $id;
+    };
+    if ($id = $existente()) return $id;
+    try {
+        return emTransacao($pdo, function () use ($pdo, $dados, $itens, $idExterno, $usuarioId) {
+            $clienteId = (int) ($dados['cliente_id'] ?? 0);
+            if (!$clienteId && is_array($dados['cliente_novo'] ?? null)) $clienteId = inserirCliente($pdo, dadosCliente($dados['cliente_novo']));
+            if (!$clienteId) throw new Exception('Informe o cliente da encomenda.');
+            $pdo->prepare("INSERT INTO pedidos (tipo, cliente_id, usuario_id, data_pedido, data_entrega_prometida, observacoes, status, origem, id_externo)
+                VALUES ('venda', :c, :u, :dp, :de, :o, 'aguardando_cliente', 'encomenda', :x)")->execute([
+                'c' => $clienteId, 'u' => $usuarioId, 'dp' => $dados['data_pedido'] ?? date('Y-m-d'),
+                'de' => $dados['data_entrega_prometida'] ?? date('Y-m-d'), 'o' => $dados['observacoes'] ?? null, 'x' => $idExterno,
+            ]);
+            $pedidoId = (int) $pdo->lastInsertId();
+            $preco = $pdo->prepare('SELECT preco FROM produtos WHERE id = :id');
+            foreach ($itens as $i) {
+                $produtoId = (int) $i['produto_id'];
+                $preco->execute(['id' => $produtoId]);
+                $p = $preco->fetchColumn();
+                if ($p === false) throw new Exception("Produto #$produtoId não encontrado.");
+                $cor = trim((string) ($i['cor_variacao'] ?? '')) ?: null;
+                $pdo->prepare('INSERT INTO pedido_itens (pedido_id, produto_id, preco_unitario, cor_variacao, quantidade, quantidade_estoque, quantidade_produzida)
+                    VALUES (:p, :pr, :preco, :cor, :q, 0, 0)')->execute([
+                    'p' => $pedidoId, 'pr' => $produtoId, 'preco' => (float) $p, 'cor' => $cor === null ? null : mb_substr($cor, 0, 255), 'q' => (int) $i['quantidade'],
+                ]);
+                $itemId = (int) $pdo->lastInsertId();
+                try {
+                    $v = resolverVarianteDoItem($pdo, $produtoId, (int) ($i['produto_variante_id'] ?? 0) ?: null, $cor);
+                } catch (Exception $e) {
+                    $v = varianteDe($pdo, $produtoId, 0, '', true)['id']; // escolhe-se a cor depois
+                }
+                $pdo->prepare('UPDATE pedido_itens SET produto_variante_id = :v WHERE id = :id')->execute(['v' => $v, 'id' => $itemId]);
+                if (receitaDaCor($pdo, $v)) copiarReceitaParaItem($pdo, $itemId, $v);
+            }
+            return $pedidoId;
+        });
+    } catch (PDOException $e) {
+        // Dois avisos da mesma encomenda ao mesmo tempo: fica o primeiro
+        if ($id = $existente()) return $id;
+        throw $e;
+    }
+}
+
+// O cliente aceitou: o pedido entra na produção. Não reserva nada (reservar é sempre um clique).
+function aprovarPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): string {
+    return emTransacao($pdo, function () use ($pdo, $pedidoId, $usuarioId) {
+        $pedido = pedidoTravado($pdo, $pedidoId);
+        if ($pedido['status'] !== 'aguardando_cliente') throw new Exception('Só um pedido aguardando o cliente pode ser aprovado.');
+        $pdo->prepare("UPDATE pedidos SET status = 'aberto', aprovado_em = NOW(), aprovado_por = :u WHERE id = :id")
+            ->execute(['u' => $usuarioId, 'id' => $pedidoId]);
+        return recalcularStatusPedido($pdo, $pedidoId);
     });
 }
 

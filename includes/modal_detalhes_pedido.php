@@ -126,6 +126,7 @@
             </div>
             <div style="display:flex;gap:8px;" id="detAcoesAvançadas">
                 <button type="button" class="perigo" id="detBtnExcluir" hidden>Excluir pedido</button>
+                <button type="button" class="sucesso" id="detBtnAprovar" hidden title="O cliente aceitou: o pedido entra na produção">Aprovar pedido</button>
                 <button type="button" class="primario" id="detBtnEditar">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;margin-right:5px;"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
                     Editar pedido

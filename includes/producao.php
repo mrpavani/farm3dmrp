@@ -196,6 +196,9 @@ function produzirParaItem(PDO $pdo, int $pedidoItemId, int $qtd, string $data, ?
         if (in_array($pedido['status'], ['entregue', 'cancelado'], true)) {
             throw new Exception("O pedido está {$pedido['status']}; reabra-o antes de registrar produção.");
         }
+        if ($pedido['status'] === 'aguardando_cliente') {
+            throw new Exception('Encomenda ainda não aprovada: aprove o pedido antes de registrar produção.');
+        }
         $restante = (int) $item['quantidade'] - (int) $item['quantidade_produzida'];
         if ($qtd > $restante) throw new Exception("Quantidade ($qtd) maior que o restante a produzir ($restante).");
         $variante = varianteDoItem($pdo, $item);

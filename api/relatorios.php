@@ -74,7 +74,7 @@ if (!empty($_GET['tipo'])) {
 $whereSql = 'WHERE ' . implode(' AND ', $where);
 
 // Cancelado não conta como venda nem como fabricação pendente.
-$vivo = "p.status <> 'cancelado'";
+$vivo = "p.status NOT IN ('cancelado', 'aguardando_cliente')"; // aguardando ainda não é venda
 $pendente = "p.status IN ('aberto','em_producao','pronto')";
 
 $baseSql = "
@@ -113,6 +113,7 @@ $resumo = consultar($pdo, "
         COALESCE(SUM(CASE WHEN $pendente AND p.data_entrega_prometida BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN $falta END), 0) AS itens_7dias
     $baseSql
 ", $params)[0];
+$resumo['aguardando_cliente'] = contarAguardandoCliente($pdo);
 
 // ---------- Por produto: pedido x produzido x falta ----------
 $sqlMontavelProduto = sqlProdutoMontavel('prod.id');

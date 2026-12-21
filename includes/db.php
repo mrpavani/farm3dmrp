@@ -58,6 +58,12 @@ function recalcularStatusPedido(PDO $pdo, int $pedidoId, bool $forcar = false): 
     if (!$forcar && in_array($r['status'], ['entregue', 'cancelado'], true)) {
         return $r['status'];
     }
+    // Aguardando o cliente: só a aprovação (clique) tira daí
+    if ($r['status'] === 'aguardando_cliente') {
+        $ap = $pdo->prepare('SELECT aprovado_em FROM pedidos WHERE id = :id');
+        $ap->execute(['id' => $pedidoId]);
+        if ($ap->fetchColumn() === null) return $r['status'];
+    }
 
     $total = (int) $r['total'];
     $produzido = (int) $r['produzido'];
@@ -126,9 +132,17 @@ function formatarTelefone(?string $tel): ?string {
 }
 
 function emailDuplicado(PDO $pdo, ?string $email, int $ignorarId = 0): bool {
-    // Permitido mais de um cliente com o mesmo e-mail
-    return false;
+    // Mais de um cliente com o mesmo e-mail é permitido: quem chama só avisa
+    $email = trim((string) $email);
+    if ($email === '') return false;
+    $st = $pdo->prepare('SELECT COUNT(*) FROM clientes WHERE LOWER(email) = LOWER(:e) AND id <> :id');
+    $st->execute(['e' => $email, 'id' => $ignorarId]);
+    return (int) $st->fetchColumn() > 0;
 }
+
+// Pedidos esperando o cliente aceitar (contador das telas)
+function contarAguardandoCliente(PDO $pdo): int {
+    return (int) $pdo->query("SELECT COUNT(*) FROM pedidos WHERE status = 'aguardando_cliente'")->fetchColumn();}
 
 function inserirCliente(PDO $pdo, array $dados): int {
     $stmt = $pdo->prepare("

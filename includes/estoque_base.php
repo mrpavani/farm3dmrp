@@ -3,7 +3,7 @@
 // Trava de versão do banco e núcleo de saldos (variantes, livro, totais derivados).
 
 // Versão mínima do banco que este código exige. Sobe a cada migração nova.
-const VERSAO_BANCO_EXIGIDA = 20;
+const VERSAO_BANCO_EXIGIDA = 21;
 
 // Versão gravada pelas migrações (0 antes da 018, que cria a tabela configuracoes).
 function versaoBancoAtual(PDO $pdo): int {

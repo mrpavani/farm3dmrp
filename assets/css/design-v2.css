@@ -252,6 +252,7 @@ td [data-tip]:hover::after, td [data-tip]:focus-visible::after {
 
 /* ---------- 10. Badges / status ---------- */
 .badge, .badge-moderno { padding: 4px 11px; font-size: 12px; letter-spacing: .005em; }
+.badge-moderno.aguardando_cliente { background: var(--surface-2); color: var(--warning); border: 1px dashed var(--warning-bd); }
 .badge-moderno.aberto      { background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border); }
 .badge-moderno.em_producao { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-bd); }
 .badge-moderno.pronto      { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-bd); }

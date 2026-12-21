@@ -42,6 +42,7 @@ require __DIR__ . '/includes/header.php';
                 <label for="relStatus">Situação</label>
                 <select id="relStatus">
                     <option value="">Todas</option>
+                    <option value="aguardando_cliente">Aguardando cliente</option>
                     <option value="aberto">Aberto</option>
                     <option value="em_producao">Em produção</option>
                     <option value="pronto">Pronto</option>

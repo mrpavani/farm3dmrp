@@ -747,6 +747,7 @@ window.FormPedido = (() => {
                 ? 'Ordem de fabricação sem pedido de cliente. Ela aparece na visão Fabricar junto com os pedidos.'
                 : 'Selecione o cliente, os produtos e a data prometida de entrega.';
             $('pedSalvar').textContent = estoque ? 'Criar ordem' : 'Salvar pedido';
+            $('pedLinhaAguardar').hidden = estoque;
             $('pedData').value = App.hoje();
             $('pedEntrega').value = estoque ? App.isoEmDias(7) : '';
             preencherClientes(clienteId ? String(clienteId) : '');
@@ -772,6 +773,7 @@ window.FormPedido = (() => {
         $('pedTitulo').textContent = estoque ? `Editar ordem de estoque #${p.id}` : `Editar pedido #${p.id}`;
         $('pedSub').textContent = estoque ? 'Produção para estoque' : (p.cliente_nome || '');
         $('pedSalvar').textContent = 'Salvar alterações';
+        $('pedLinhaAguardar').hidden = true;
         $('pedAvisoSemProdutos').hidden = true;
         $('pedNotaItens').hidden = !p.itens.some(i => Number(i.quantidade_produzida) > 0);
         preencherClientes(p.cliente_id ? String(p.cliente_id) : '');
@@ -868,6 +870,8 @@ window.FormPedido = (() => {
             itens,
         };
         if (tipo !== 'estoque') payload.cliente_id = parseInt($('pedCliente').value, 10);
+        const aguardar = !editandoId && tipo !== 'estoque' && $('pedAguardar').checked;
+        if (aguardar) payload.aguardar_cliente = true;
 
         const btn = $('pedSalvar');
         btn.disabled = true;
@@ -882,7 +886,9 @@ window.FormPedido = (() => {
             } else {
                 r = await App.api('api/pedidos.php', 'POST', payload);
                 const un = itens.reduce((s, i) => s + i.quantidade, 0);
-                App.toast(`${nome} #${r.id} criad${a} — ${App.fmtInt.format(un)} unidade${un === 1 ? '' : 's'} para fabricar.`);
+                App.toast(aguardar
+                    ? `Pedido #${r.id} criado, aguardando o cliente. Clique em Aprovar quando ele aceitar.`
+                    : `${nome} #${r.id} criad${a} — ${App.fmtInt.format(un)} unidade${un === 1 ? '' : 's'} para fabricar.`);
             }
             App.modal.fechar('modalPedido');
             if (callback) callback({ id: r.id || editandoId, tipo, novo: !editandoId });

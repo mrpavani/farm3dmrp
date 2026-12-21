@@ -48,6 +48,7 @@ enriquecerPedidoComConsumo($pdo, $pedido);
 
 $estoque = ($pedido['tipo'] === 'estoque');
 $statusRotulos = [
+    'aguardando_cliente' => 'Aguardando cliente',
     'aberto' => 'Aberto',
     'em_producao' => 'Em Produção',
     'pronto' => $estoque ? 'Pronto p/ Estoque' : 'Pronto',

@@ -26,6 +26,7 @@ require __DIR__ . '/includes/header.php';
         <select id="filtroStatus" aria-label="Status">
             <option value="pendentes">Em andamento</option>
             <option value="">Todos os status</option>
+            <option value="aguardando_cliente">Aguardando cliente</option>
             <option value="aberto">Aberto</option>
             <option value="em_producao">Em produção</option>
             <option value="pronto">Pronto</option>

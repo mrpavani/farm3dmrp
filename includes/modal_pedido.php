@@ -71,6 +71,10 @@ require_once __DIR__ . '/modal_cores_item.php';
                     </div>
                     <label for="pedObs">Observações</label>
                     <textarea id="pedObs" rows="2" placeholder="Cores, acabamento, forma de entrega..."></textarea>
+                    <label class="ped-aguardar" id="pedLinhaAguardar" hidden style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-weight:500;cursor:pointer;">
+                        <input type="checkbox" id="pedAguardar" style="width:auto;margin-top:3px;">
+                        <span>Encomenda: aguardar o cliente aceitar<br><small style="color:var(--text-3);">O pedido só entra na produção depois que você clicar em Aprovar.</small></span>
+                    </label>
                 </section>
 
                 <div class="resumo-inline" aria-live="polite" style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;">

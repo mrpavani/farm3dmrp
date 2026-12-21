@@ -53,11 +53,14 @@ window.FormCliente = (() => {
         try {
             let id = editandoId;
             if (editandoId) {
-                await App.api(`api/clientes.php?id=${editandoId}`, 'PUT', payload);
+                const r = await App.api(`api/clientes.php?id=${editandoId}`, 'PUT', payload);
                 App.toast(`Cliente "${payload.nome}" atualizado.`);
+                if (r && r.aviso) App.toast(r.aviso, 'aviso');
             } else {
-                id = (await App.api('api/clientes.php', 'POST', payload)).id;
+                const r = await App.api('api/clientes.php', 'POST', payload);
+                id = r.id;
                 App.toast(`Cliente "${payload.nome}" cadastrado.`);
+                if (r.aviso) App.toast(r.aviso, 'aviso');
             }
             App.modal.fechar('modalCliente');
             if (callback) callback({ id, ...payload });

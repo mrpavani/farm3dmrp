@@ -50,13 +50,19 @@ if ($method === 'GET') {
 // POST /api/clientes.php
 // Body: { nome, telefone, email, cidade, estado, descricao }
 // ------------------------------------------------------------
+// E-mail repetido não bloqueia; só avisa (pode ser a mesma família, por exemplo)
+function avisoDeEmail(PDO $pdo, ?string $email, int $id): array {
+    return emailDuplicado($pdo, $email, $id) ? ['aviso' => 'Já existe cliente com este e-mail'] : [];
+}
+
 if ($method === 'POST') {
     try {
-        $id = inserirCliente($pdo, dadosCliente(readJsonBody()));
+        $d = dadosCliente(readJsonBody());
+        $id = inserirCliente($pdo, $d);
     } catch (Exception $e) {
         jsonError($e->getMessage());
     }
-    jsonResponse(['id' => $id], 201);
+    jsonResponse(['id' => $id] + avisoDeEmail($pdo, $d['email'], $id), 201);
 }
 
 // ------------------------------------------------------------
@@ -78,7 +84,7 @@ if ($method === 'PUT') {
         WHERE id = :id
     ");
     $stmt->execute($d + ['id' => $id]);
-    jsonResponse(['id' => $id]);
+    jsonResponse(['id' => $id] + avisoDeEmail($pdo, $d['email'], $id));
 }
 
 // ------------------------------------------------------------

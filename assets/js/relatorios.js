@@ -8,7 +8,7 @@ const fmtInt = new Intl.NumberFormat('pt-BR');
 const fmtMoeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
 const STATUS = {
-    aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto',
+    aguardando_cliente: 'Aguardando cliente', aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto',
     entregue: 'Entregue', cancelado: 'Cancelado',
 };
 

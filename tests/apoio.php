@@ -73,7 +73,9 @@ function recriaBanco(PDO $pdo, int $ateMigracao = 999): void {
     foreach ($arquivos as $arq) {
         foreach (comandosSql((string) file_get_contents($arq)) as $cmd) {
             try {
-                $pdo->exec($cmd);
+                // SELECT no fim de um script (aviso para o dono): lê e descarta
+                if (preg_match('/^\s*SELECT\b/i', $cmd)) $pdo->query($cmd)->fetchAll();
+                else $pdo->exec($cmd);
             } catch (PDOException $e) {
                 throw new RuntimeException(basename($arq) . ': ' . $e->getMessage() . "\nComando: " . substr($cmd, 0, 300));
             }

@@ -693,6 +693,7 @@ if ($method === 'GET') {
             'total_tempo_fila_segundos' => $totalTempoFilaGeral,
             'total_tempo_fila_formatado' => formatarTempoHHMMSS($totalTempoFilaGeral),
             'total_peso_fila_gramas' => $totalPesoFilaGeral,
+            'aguardando_cliente' => contarAguardandoCliente($pdo),
         ],
         'produtos' => $lista,
         'fila_impressao' => $filaImpressao,

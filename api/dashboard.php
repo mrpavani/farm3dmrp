@@ -131,6 +131,7 @@ try {
         'pronto' => 0,
         'entregue' => 0,
         'cancelado' => 0,
+        'aguardando_cliente' => 0,
     ];
     $valoresPorStatus = [
         'aberto' => 0.0,
@@ -150,7 +151,7 @@ try {
         }
         $v = (float) $ped['valor_total'];
         // Valores (carteira, entregue, ticket) só de venda: ordem de estoque não é dinheiro (DEF-17)
-        if ($ped['tipo'] === 'venda' && $st !== 'cancelado') $vendasValidas++;
+        if ($ped['tipo'] === 'venda' && !in_array($st, ['cancelado', 'aguardando_cliente'], true)) $vendasValidas++;
         if ($ped['tipo'] === 'venda' && isset($valoresPorStatus[$st])) {
             $valoresPorStatus[$st] += $v;
         }
@@ -203,6 +204,7 @@ try {
             'pedidos_prontos' => $pedidosPorStatus['pronto'],
             'pedidos_entregues' => $pedidosPorStatus['entregue'],
             'pedidos_cancelados' => $pedidosPorStatus['cancelado'],
+            'pedidos_aguardando_cliente' => $pedidosPorStatus['aguardando_cliente'],
             'pedidos_valor_em_carteira' => round($valorEmCarteira, 2),
             'pedidos_valor_entregue' => round($valorTotalRealizado, 2),
             'pedidos_ticket_medio' => round($ticketMedio, 2),

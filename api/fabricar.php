@@ -111,6 +111,7 @@ jsonResponse([
         'unidades_estoque' => $totalEstoque,
         'produtos' => count($lista),
         'pedidos' => count($todosPedidos),
+        'aguardando_cliente' => contarAguardandoCliente($pdo), // fora da fila até aprovar
     ],
     'produtos' => $lista,
 ]);
