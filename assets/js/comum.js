@@ -401,6 +401,124 @@ window.App = (() => {
         }
     }
 
+    // ---------- Janela com formulário (criada na hora; usada por Devolver ao livre e Trocar cor) ----------
+    function janelaFormulario(id, { titulo, sub = '', corpoHtml, botao, aoConfirmar }) {
+        let el = document.getElementById(id);
+        if (!el) {
+            el = document.createElement('div');
+            el.id = id;
+            el.className = 'modal';
+            el.hidden = true;
+            document.body.appendChild(el);
+        }
+        el.innerHTML = `
+            <div class="card modal-caixa modal-pequeno" role="dialog" aria-modal="true" aria-labelledby="${id}Titulo">
+                <div class="modal-cabecalho">
+                    <div><h2 id="${id}Titulo">${esc(titulo)}</h2>${sub ? `<p class="modal-sub">${esc(sub)}</p>` : ''}</div>
+                    <button type="button" class="btn-icone" data-fechar-modal aria-label="Fechar">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <div class="modal-corpo" style="display:grid;gap:10px;">${corpoHtml}</div>
+                <div class="modal-rodape">
+                    <button type="button" class="secundario" data-fechar-modal>Cancelar</button>
+                    <button type="button" class="primario" data-role="confirmar">${esc(botao)}</button>
+                </div>
+            </div>`;
+        const btn = el.querySelector('[data-role="confirmar"]');
+        btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+                if (await aoConfirmar(el) !== false) modal.fechar(id);
+            } catch (e) {
+                toast(e.message, 'erro');
+            } finally {
+                btn.disabled = false;
+            }
+        };
+        modal.abrir(id);
+        return el;
+    }
+
+    // Devolver ao livre: tira unidades da reserva deste item. Opcional: passar direto
+    // para o item de outro pedido que espera a mesma cor (nunca acontece sozinho).
+    async function devolverAoLivre(pedidoId, item, aoConcluir = null) {
+        let it = item;
+        if (!Array.isArray(it.destinos_devolver)) {
+            const det = await api(`api/pedidos.php?id=${pedidoId}`);
+            it = (det.itens || []).find(x => Number(x.id) === Number(item.id)) || item;
+        }
+        const reservado = Number(it.reservado) || 0;
+        if (reservado <= 0) return toast('Este item não tem unidades reservadas.', 'alerta');
+        const destinos = it.destinos_devolver || [];
+        const opcoes = ['<option value="">Estoque livre (fica disponível)</option>'].concat(destinos.map(d =>
+            `<option value="${d.pedido_item_id}">Pedido #${d.pedido_id} · ${esc(d.cliente || '')} · precisa ${d.necessidade} · entrega ${data(d.data_entrega_prometida)}</option>`)).join('');
+        const cor = it.cor_nome ? ` ${it.cor_nome}` : '';
+        janelaFormulario('modalDevolverLivre', {
+            titulo: 'Devolver ao livre',
+            sub: `${it.produto_nome}${cor} · pedido #${pedidoId} · reservado ${reservado}`,
+            corpoHtml: `
+                <div><label for="devQtd">Quantas unidades</label>
+                    <input type="number" id="devQtd" min="1" max="${reservado}" value="${reservado}" inputmode="numeric"></div>
+                <div><label for="devDestino">Para onde</label>
+                    <select id="devDestino">${opcoes}</select>
+                    ${destinos.length ? '' : '<p class="modal-sub" style="margin:4px 0 0;">Nenhum outro pedido espera esta cor agora.</p>'}</div>`,
+            botao: 'Confirmar',
+            aoConfirmar: async el => {
+                const qtd = parseInt(el.querySelector('#devQtd').value, 10);
+                if (!(qtd > 0) || qtd > reservado) { toast(`Informe de 1 a ${reservado}.`, 'alerta'); return false; }
+                const corpo = { acao: 'devolver_livre', pedido_item_id: Number(it.id), quantidade: qtd };
+                const destino = parseInt(el.querySelector('#devDestino').value, 10);
+                if (destino) corpo.para_item_id = destino;
+                const r = await api(`api/pedidos.php?id=${pedidoId}`, 'PATCH', corpo);
+                toast(r.mensagem || 'Feito.');
+                if (typeof aoConcluir === 'function') await aoConcluir();
+            },
+        });
+    }
+
+    // Trocar cor: troca, só neste item, a cor de uma peça (ex.: parafusos Azuis por Verdes).
+    // Só antes de produzir; o que estava reservado da cor antiga volta ao livre.
+    async function trocarCorItem(pedidoId, item, aoConcluir = null) {
+        const linhas = (item.receita || []).filter(l => l.peca_id > 0);
+        if (!linhas.length) return toast('Este item ainda não tem receita por cor. Escolha a cor do produto ao editar o pedido.', 'alerta');
+        const prod = await api(`api/produtos.php?id=${item.produto_id}`);
+        const variantes = (prod.variantes || []).filter(v => v.peca_id > 0 && v.ativo);
+        const nomeCor = c => c ? c : 'Sem cor definida';
+        const opcoesDe = linhas.map((l, i) => `<option value="${i}">${esc(l.nome)} · ${l.quantidade} por produto</option>`).join('');
+        janelaFormulario('modalTrocarCor', {
+            titulo: 'Trocar cor de uma peça',
+            sub: `${item.produto_nome} · pedido #${pedidoId} · só neste pedido`,
+            corpoHtml: `
+                <div><label for="trcDe">Peça e cor de agora</label><select id="trcDe">${opcoesDe}</select></div>
+                <div><label for="trcPara">Nova cor</label><select id="trcPara"></select></div>
+                <div><label for="trcQtd">Quantas por produto <small>(vazio = todas)</small></label>
+                    <input type="number" id="trcQtd" min="1" inputmode="numeric" placeholder="todas"></div>`,
+            botao: 'Trocar cor',
+            aoConfirmar: async el => {
+                const l = linhas[parseInt(el.querySelector('#trcDe').value, 10)];
+                const para = parseInt(el.querySelector('#trcPara').value, 10);
+                if (!para) { toast('Escolha a nova cor.', 'alerta'); return false; }
+                const corpo = { acao: 'trocar_cor_item', pedido_item_id: Number(item.id), de_variante_id: l.peca_variante_id, para_variante_id: para };
+                const q = parseInt(el.querySelector('#trcQtd').value, 10);
+                if (q > 0) corpo.quantidade = q;
+                const r = await api(`api/pedidos.php?id=${pedidoId}`, 'PATCH', corpo);
+                toast(r.mensagem || 'Cor trocada.');
+                if (typeof aoConcluir === 'function') await aoConcluir();
+            },
+        });
+        const el = document.getElementById('modalTrocarCor');
+        const preencherPara = () => {
+            const l = linhas[parseInt(el.querySelector('#trcDe').value, 10)];
+            const outras = variantes.filter(v => v.peca_id === l.peca_id && v.variante_id !== l.peca_variante_id);
+            el.querySelector('#trcPara').innerHTML = outras.length
+                ? outras.map(v => `<option value="${v.variante_id}">${esc(nomeCor(v.cor))} · livre ${v.livre}</option>`).join('')
+                : '<option value="">Esta peça não tem outra cor cadastrada</option>';
+        };
+        el.querySelector('#trcDe').addEventListener('change', preencherPara);
+        preencherPara();
+    }
+
     const STATUS = { aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
     const STATUS_ESTOQUE = { ...STATUS, aberto: 'Aberta', pronto: 'Pronta', entregue: 'Concluída', cancelado: 'Cancelada' };
 
@@ -410,6 +528,7 @@ window.App = (() => {
         formatarTelefone, mascaraTelefone,
         obterCoresCadastradas, gerarOpcoesCoresHtml,
         alocarEstoqueItem, desalocarEstoqueItem, alocarEstoquePedidoRapido,
+        devolverAoLivre, trocarCorItem,
         STATUS, STATUS_ESTOQUE,
     };
 })();

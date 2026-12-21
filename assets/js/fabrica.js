@@ -67,7 +67,7 @@ function acoesPedido(p) {
     if (finalizado) {
         b.push(App.botaoIcone('reabrir', 'Reabrir', `mudarStatus(${p.id}, 'reabrir')`));
     } else {
-        const temEstoqueParaAlocar = p.itens.some(i => {
+        const temEstoqueParaAlocar = !estoque && p.itens.some(i => {
             const falta = Number(i.quantidade) - Number(i.quantidade_produzida || 0);
             const est = Number(i.produto_estoque || 0);
             return falta > 0 && est > 0;
@@ -82,8 +82,8 @@ function acoesPedido(p) {
     return `<div class="acoes-icones">${b.join('')}</div>`;
 }
 
-function botaoProducao(item, restante, pedidoId, itemId) {
-    const pronto = Number(item.produto_estoque) || 0;
+function botaoProducao(item, restante, pedidoId, itemId, ehOrdemEstoque = false) {
+    const pronto = ehOrdemEstoque ? 0 : (Number(item.produto_estoque) || 0);
     const montavel = (item.produto_montavel === null || item.produto_montavel === undefined)
         ? 'null' : Number(item.produto_montavel);
     let btns = `<button class="pequeno suave" onclick="abrirModalProducao(${itemId}, ${esc(JSON.stringify(item.produto_nome))}, ${restante}, ${pedidoId}, ${pronto}, ${montavel})">Registrar produção</button>`;
@@ -103,6 +103,14 @@ async function alocarEstoquePedidoRapidoFabrica(pedidoId) {
     await App.alocarEstoquePedidoRapido(pedidoId, recarregar);
 }
 window.alocarEstoquePedidoRapidoFabrica = alocarEstoquePedidoRapidoFabrica;
+
+// Devolver ao livre (aba Pedidos): a janela é a mesma da tela de Pedidos
+async function devolverAoLivreFabrica(pedidoId, itemId) {
+    const p = pedidosCarregados.find(x => Number(x.id) === Number(pedidoId));
+    const it = p && p.itens.find(i => Number(i.id) === Number(itemId));
+    if (it) await App.devolverAoLivre(pedidoId, it, recarregar);
+}
+window.devolverAoLivreFabrica = devolverAoLivreFabrica;
 
 // Diz, por item de pedido, de onde as unidades que faltam podem sair:
 // do estoque de produto pronto, de uma montagem, ou de nenhum dos dois.
@@ -156,7 +164,10 @@ function renderizarPedidos(pedidos) {
             const restante = i.quantidade - i.quantidade_produzida;
             let acao = '';
             if (restante <= 0) acao = '<span class="concluido">✓ Concluído</span>';
-            else if (!finalizado) acao = botaoProducao(i, restante, p.id, i.id);
+            else if (!finalizado) acao = botaoProducao(i, restante, p.id, i.id, estoque);
+            if (!finalizado && Number(i.reservado) > 0) {
+                acao += ` <button class="pequeno suave" onclick="devolverAoLivreFabrica(${p.id}, ${i.id})" title="Tirar da reserva: volta ao estoque livre ou passa para outro pedido">↩ Devolver ao livre (${Number(i.reservado)})</button>`;
+            }
             return `
                 <tr>
                     <td><strong>${esc(i.produto_nome)}</strong>${estoque || finalizado ? '' : etiquetaDisponibilidade(i)}</td>

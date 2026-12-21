@@ -13,6 +13,128 @@ window.FormPedido = (() => {
     let tipo = 'venda';
     let callback = null;
     let itemEmEdicaoCores = null;
+    const detalhes = {}; // id do produto -> {variantes, receitas} (base nova de estoque por cor)
+
+    async function detalheProduto(id) {
+        if (!(id in detalhes)) {
+            try {
+                const d = await App.api(`api/produtos.php?id=${id}`);
+                detalhes[id] = { variantes: d.variantes || [], receitas: d.receitas || [] };
+            } catch (e) {
+                detalhes[id] = { variantes: [], receitas: [] };
+            }
+        }
+        return detalhes[id];
+    }
+
+    // ---------- Cor do produto pela receita (base nova) ----------
+    // Produto com receitas por cor: o item guarda a cor do produto (produto_variante_id)
+    // e, se o cliente quiser, uma troca pontual da cor de alguma peça (receita só deste item).
+    const chaveReceita = linhas => linhas.map(l => `${l.peca_variante_id}x${l.quantidade}`).sort().join(',');
+
+    function linhasDaCor(det, varianteId) {
+        const r = det.receitas.find(x => Number(x.produto_variante_id) === Number(varianteId));
+        if (!r) return [];
+        return r.linhas.map(l => {
+            const v = det.variantes.find(x => Number(x.variante_id) === Number(l.peca_variante_id));
+            return { peca_id: v ? Number(v.peca_id) : 0, peca_variante_id: Number(l.peca_variante_id), quantidade: Number(l.quantidade) };
+        });
+    }
+
+    function configReceita(det, itemSalvo) {
+        const corDe = id => {
+            const r = det.receitas.find(x => Number(x.produto_variante_id) === Number(id));
+            return r ? (r.cor || 'Sem cor definida') : '';
+        };
+        let varianteId = itemSalvo && itemSalvo.produto_variante_id
+            && det.receitas.some(r => Number(r.produto_variante_id) === Number(itemSalvo.produto_variante_id))
+            ? Number(itemSalvo.produto_variante_id) : null;
+        if (!varianteId && itemSalvo) {
+            const texto = App.normalizar(String(itemSalvo.cor_nome || itemSalvo.cor_variacao || '').split('|')[0]);
+            const r = det.receitas.find(x => x.cor && App.normalizar(x.cor) === texto);
+            if (r) varianteId = Number(r.produto_variante_id);
+        }
+        if (!varianteId) varianteId = Number(det.receitas[0].produto_variante_id);
+
+        const padrao = linhasDaCor(det, varianteId);
+        let linhas = padrao.map(l => ({ ...l }));
+        const salvas = (itemSalvo && Array.isArray(itemSalvo.receita) ? itemSalvo.receita : []).filter(l => Number(l.peca_id) > 0);
+        if (salvas.length && Number(itemSalvo.produto_variante_id) === varianteId) {
+            linhas = salvas.map(l => ({ peca_id: Number(l.peca_id), peca_variante_id: Number(l.peca_variante_id), quantidade: Number(l.quantidade) }));
+        }
+        return {
+            tipo: 'receita',
+            det,
+            varianteId,
+            cor: corDe(varianteId),
+            corDe,
+            linhas,
+            personalizada: chaveReceita(linhas) !== chaveReceita(padrao),
+            travado: itemSalvo ? Number(itemSalvo.quantidade_produzida) > 0 : false,
+        };
+    }
+
+    function nomeVariante(det, id) {
+        const v = det.variantes.find(x => Number(x.variante_id) === Number(id));
+        return v ? (v.cor || 'Sem cor definida') : '?';
+    }
+
+    function renderizarReceitaItem(div, p, box) {
+        const cfg = div._configCores;
+        const det = cfg.det;
+        const nomePeca = id => ((p.pecas || []).find(x => Number(x.peca_id || x.id) === Number(id)) || {}).nome || 'Peça';
+        const opCor = det.receitas.map(r => `<option value="${r.produto_variante_id}" ${Number(r.produto_variante_id) === cfg.varianteId ? 'selected' : ''}>${App.esc(r.cor || 'Sem cor definida')}</option>`).join('');
+        const linhasHtml = cfg.linhas.map((l, idx) => {
+            const opcoes = det.variantes
+                .filter(v => Number(v.peca_id) === l.peca_id && (v.ativo || Number(v.variante_id) === l.peca_variante_id))
+                .map(v => `<option value="${v.variante_id}" ${Number(v.variante_id) === l.peca_variante_id ? 'selected' : ''}>${App.esc(v.cor || 'Sem cor definida')}</option>`).join('');
+            return `<label class="linha-receita-item" style="display:flex;align-items:center;gap:6px;font-size:12.5px;">
+                <span style="min-width:0;flex:1;">🧩 ${App.esc(nomePeca(l.peca_id))} <b>${l.quantidade}×</b></span>
+                <select data-role="receita-linha" data-idx="${idx}" style="font-size:12.5px;padding:4px 8px;max-width:55%;" ${cfg.travado ? 'disabled' : ''}>${opcoes}</select>
+            </label>`;
+        }).join('');
+        box.innerHTML = `
+            <div class="item-variacao-resumo-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="tag-status-cor ${cfg.personalizada ? 'tag-customizada' : 'tag-padrao'}">${cfg.personalizada ? '✨ Troca só neste pedido' : '⭐ Padrão da cor'}</span>
+                    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;">Cor do produto
+                        <select data-role="cor-produto" style="font-size:12.5px;padding:4px 8px;" ${cfg.travado ? 'disabled' : ''}>${opCor}</select>
+                    </label>
+                    ${cfg.personalizada && !cfg.travado ? '<button type="button" class="pequeno suave" data-role="restaurar-receita">Restaurar padrão</button>' : ''}
+                </div>
+                <div style="display:grid;gap:4px;">${linhasHtml}</div>
+                ${cfg.travado ? '<small style="color:var(--text-3);">Este item já tem unidades prontas: a cor só muda depois de devolver as unidades ao livre.</small>' : ''}
+            </div>`;
+        const sc = box.querySelector('[data-role="cor-produto"]');
+        sc.addEventListener('change', () => {
+            cfg.varianteId = Number(sc.value);
+            cfg.cor = cfg.corDe(cfg.varianteId);
+            cfg.linhas = linhasDaCor(det, cfg.varianteId);
+            cfg.personalizada = false;
+            renderizarBarraCoresItem(div, p);
+            atualizarResumo();
+        });
+        box.querySelectorAll('[data-role="receita-linha"]').forEach(s => s.addEventListener('change', () => {
+            cfg.linhas[Number(s.dataset.idx)].peca_variante_id = Number(s.value);
+            cfg.personalizada = chaveReceita(cfg.linhas) !== chaveReceita(linhasDaCor(det, cfg.varianteId));
+            renderizarBarraCoresItem(div, p);
+            atualizarResumo();
+        }));
+        const rest = box.querySelector('[data-role="restaurar-receita"]');
+        if (rest) rest.addEventListener('click', () => {
+            cfg.linhas = linhasDaCor(det, cfg.varianteId);
+            cfg.personalizada = false;
+            renderizarBarraCoresItem(div, p);
+            atualizarResumo();
+        });
+    }
+
+    // Receita no formato da API, juntando linhas que ficaram com a mesma cor de peça
+    function receitaParaEnviar(cfg) {
+        const soma = {};
+        cfg.linhas.forEach(l => { soma[l.peca_variante_id] = (soma[l.peca_variante_id] || 0) + l.quantidade; });
+        return Object.entries(soma).map(([v, q]) => ({ peca_variante_id: Number(v), quantidade: q }));
+    }
 
     async function carregarListas() {
         [produtos, clientes, filamentos] = await Promise.all([
@@ -73,6 +195,13 @@ window.FormPedido = (() => {
             return;
         }
         const coresList = obterCoresDisponiveis();
+
+        // 0. Base nova: produto com receita por cor
+        const det = detalhes[p.id];
+        if (det && det.receitas.length) {
+            div._configCores = configReceita(det, itemSalvo);
+            return;
+        }
 
         // 1. Produto Composto com Peças
         if (p.tipo === 'composto' && p.pecas && p.pecas.length > 0) {
@@ -160,6 +289,11 @@ window.FormPedido = (() => {
 
         box.style.display = 'block';
         const cfg = div._configCores;
+
+        if (cfg.tipo === 'receita') {
+            renderizarReceitaItem(div, p, box);
+            return;
+        }
 
         if (cfg.tipo === 'composto') {
             const pecas = cfg.pecas || [];
@@ -393,9 +527,13 @@ window.FormPedido = (() => {
             <div class="item-variacao-box" data-role="variacao-box"></div>`;
 
         const sel = div.querySelector('[data-role="produto"]');
-        const atualizar = () => {
+        const atualizar = async () => {
             const p = produtos.find(x => String(x.id) === sel.value);
             div.querySelector('[data-role="preco"]').textContent = p ? App.fmtMoeda.format(p.preco) : '—';
+            if (p && p.tipo === 'composto' && !(p.id in detalhes)) {
+                await detalheProduto(p.id);
+                if (String(p.id) !== sel.value) return; // trocaram o produto enquanto carregava
+            }
             inicializarCoresItem(div, p, item);
             renderizarBarraCoresItem(div, p);
             atualizarResumo();
@@ -422,7 +560,10 @@ window.FormPedido = (() => {
                     quantidade: qtd
                 };
                 if (div._configCores) {
-                    if (div._configCores.tipo === 'composto') {
+                    if (div._configCores.tipo === 'receita') {
+                        copiaItem.produto_variante_id = div._configCores.varianteId;
+                        copiaItem.receita = div._configCores.linhas.map(l => ({ ...l }));
+                    } else if (div._configCores.tipo === 'composto') {
                         copiaItem.variacoes_json = {
                             tipo: 'composto',
                             pecas: JSON.parse(JSON.stringify(div._configCores.pecas))
@@ -481,7 +622,14 @@ window.FormPedido = (() => {
             pesoGramas += w1 * q;
 
             const cfg = div._configCores;
-            if (p.tipo === 'composto' && cfg && cfg.pecas) {
+            if (cfg && cfg.tipo === 'receita') {
+                cfg.linhas.forEach(l => {
+                    const peca = (p.pecas || []).find(x => Number(x.peca_id || x.id) === l.peca_id);
+                    const g = (Number(peca && peca.peso_gramas) || 0) * l.quantidade * q;
+                    const cor = nomeVariante(cfg.det, l.peca_variante_id);
+                    if (g > 0) coresTotais[cor] = (coresTotais[cor] || 0) + g;
+                });
+            } else if (p.tipo === 'composto' && cfg && cfg.pecas) {
                 cfg.pecas.forEach(pc => {
                     const cor = pc.cor || pc.corPadrao || 'Cor Padrão';
                     const pesoPeca = Number(pc.peso_gramas) || 0;
@@ -648,7 +796,12 @@ window.FormPedido = (() => {
 
             const cfg = div._configCores;
             if (p && cfg) {
-                if (cfg.tipo === 'composto' && cfg.pecas) {
+                if (cfg.tipo === 'receita') {
+                    item.produto_variante_id = cfg.varianteId;
+                    item.cor_variacao = cfg.cor || null;
+                    item.variacoes_json = null;
+                    if (cfg.personalizada && !cfg.travado) item.receita = receitaParaEnviar(cfg);
+                } else if (cfg.tipo === 'composto' && cfg.pecas) {
                     item.cor_variacao = cfg.pecas.map(pc => `${pc.peca_nome}: ${pc.cor}`).join(' | ');
                     item.variacoes_json = {
                         tipo: 'composto',

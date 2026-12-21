@@ -25,6 +25,19 @@ gravarReceita($pdo, $vVerde, [['peca_variante_id' => $vAzul, 'quantidade' => 4]]
 moverSaldo($pdo, $vVerm, null, ['livre', ''], 5, 'ajuste');
 
 $srv = servidorDeTeste($pdo);
+// Dois pedidos de Placa Rosa (Task 16): o 1º com 2 reservadas, o 2º esperando.
+$novoPedido = function (int $qtd, int $dias, string $cliente) use ($srv, $placa, $vRosa) {
+    $r = pedeApi($srv, 'POST', 'api/pedidos.php', ['tipo' => 'venda', 'data_pedido' => date('Y-m-d'),
+        'data_entrega_prometida' => date('Y-m-d', strtotime("$dias days")), 'cliente_novo' => ['nome' => $cliente],
+        'itens' => [['produto_id' => $placa, 'quantidade' => $qtd, 'produto_variante_id' => $vRosa]]]);
+    if ($r['status'] !== 201) throw new RuntimeException($r['texto']);
+    return (int) $r['json']['id'];
+};
+$ped1 = $novoPedido(2, 5, 'Ana');
+$ped2 = $novoPedido(1, 9, 'Bia');
+$item1 = (int) $pdo->query("SELECT id FROM pedido_itens WHERE pedido_id = $ped1")->fetchColumn();
+moverSaldo($pdo, $vRosa, null, ['livre', ''], 2, 'ajuste');
+alocarParaItem($pdo, $item1, 2, null);
 try {
     caso('fabrica.php responde com o título da Fábrica', function () use ($srv) {
         $r = pedeApi($srv, 'GET', 'fabrica.php');
@@ -62,6 +75,47 @@ try {
             verdadeiro(str_contains($html, "id=\"$id\""), "$id na página");
             verdadeiro(str_contains($js, "'$id'"), "$id no JS");
         }
+    });
+    caso('detalhe do pedido traz a receita do item e para quem dá para passar a reserva', function () use ($srv, $ped1, $ped2, $vVerm) {
+        $p = pedeApi($srv, 'GET', "api/pedidos.php?id=$ped1")['json'];
+        $it = $p['itens'][0];
+        igual(2, $it['reservado']);
+        igual('Rosa', $it['cor_nome']);
+        igual([$vVerm], array_column($it['receita'], 'peca_variante_id'));
+        igual([$ped2], array_column($it['destinos_devolver'], 'pedido_id'));
+        igual('Bia', $it['destinos_devolver'][0]['cliente']);
+        igual(1, $it['destinos_devolver'][0]['necessidade']);
+    });
+
+    caso('pedido sem receita própria ganha o texto da cor pela receita da cor', function () use ($pdo, $ped2) {
+        $cv = (string) $pdo->query("SELECT cor_variacao FROM pedido_itens WHERE pedido_id = $ped2")->fetchColumn();
+        verdadeiro(str_contains($cv, 'Parafuso: Vermelho'), $cv);
+    });
+
+    caso('pedidos.php e a folha impressa respondem; a folha mostra a distribuição por cor', function () use ($srv, $ped1) {
+        $r = pedeApi($srv, 'GET', 'pedidos.php');
+        igual(200, $r['status']);
+        $f = pedeApi($srv, 'GET', "imprimir_pedido.php?id=$ped1");
+        igual(200, $f['status']);
+        verdadeiro(str_contains($f['texto'], 'Distribuição por cor de filamento'), 'seção de distribuição por cor');
+        verdadeiro(str_contains($f['texto'], 'Parafuso: <b>4 Vermelho</b>') || str_contains($f['texto'], 'Parafuso: <b>Vermelho</b>'), 'cor da peça pela receita');
+        verdadeiro(str_contains($f['texto'], 'Cor: <b>Rosa</b>'), 'cor do produto');
+    });
+
+    caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
+        $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
+        verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');
+        verdadeiro(!str_contains($js, 'p.cores_futuro'), 'sem cores_futuro (chave que não existe)');
+        $comum = pedeApi($srv, 'GET', 'assets/js/comum.js')['texto'];
+        verdadeiro(str_contains($comum, "acao: 'devolver_livre'"), 'janela Devolver ao livre (comum.js)');
+        verdadeiro(str_contains($comum, "acao: 'trocar_cor_item'"), 'janela Trocar cor (comum.js)');
+        verdadeiro(str_contains($js, 'App.devolverAoLivre('), 'Pedidos chama Devolver ao livre');
+        verdadeiro(str_contains($js, 'App.trocarCorItem('), 'Pedidos chama Trocar cor');
+        verdadeiro(str_contains($js, 'livre_da_cor'), 'selo em estoque pelo livre da cor');
+        $form = pedeApi($srv, 'GET', 'assets/js/form-pedido.js')['texto'];
+        verdadeiro(str_contains($form, 'produto_variante_id') && str_contains($form, 'receita'), 'form manda cor e receita');
+        $fab = pedeApi($srv, 'GET', 'assets/js/fabrica.js')['texto'];
+        verdadeiro(str_contains($fab, 'App.devolverAoLivre('), 'Devolver ao livre na aba Pedidos da Fábrica');
     });
 } finally {
     ($srv['parar'])();

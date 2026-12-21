@@ -242,6 +242,23 @@ if ($method === 'GET') {
         completarItensComEstoque($pdo, $pedido['itens']);
         enriquecerPedidoComConsumo($pdo, $pedido);
 
+        // Só no detalhe: a receita do item (peça + cor) e, se há reserva, os pedidos
+        // vivos que esperam a mesma cor (destino do "Devolver ao livre → passar para…").
+        $stCli = $pdo->prepare("SELECT COALESCE(c.nome, 'Cliente') FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id WHERE p.id = :p");
+        foreach ($pedido['itens'] as &$itD) {
+            $itD['receita'] = receitaDoItem($pdo, (int) $itD['id']);
+            $itD['destinos_devolver'] = [];
+            if ($itD['reservado'] > 0 && $itD['produto_variante_id']) {
+                foreach (prioridadeDosItens($pdo, (int) $itD['produto_variante_id'], 'produto') as $dst) {
+                    if ($dst['pedido_id'] === (int) $pedido['id']) continue;
+                    $stCli->execute(['p' => $dst['pedido_id']]);
+                    $dst['cliente'] = (string) $stCli->fetchColumn();
+                    $itD['destinos_devolver'][] = $dst;
+                }
+            }
+        }
+        unset($itD);
+
         jsonResponse($pedido);
     }
 

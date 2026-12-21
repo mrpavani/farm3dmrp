@@ -33,9 +33,10 @@ if (!$pedido) {
 
 // 2. Carrega itens do pedido
 $itensStmt = $pdo->prepare("
-    SELECT pi.*, pr.nome AS produto_nome, pr.foto AS produto_foto
+    SELECT pi.*, pr.nome AS produto_nome, pr.foto AS produto_foto, ev.cor AS cor_do_produto
     FROM pedido_itens pi
     JOIN produtos pr ON pr.id = pi.produto_id
+    LEFT JOIN estoque_variantes ev ON ev.id = pi.produto_variante_id
     WHERE pi.pedido_id = :id
     ORDER BY pi.id
 ");
@@ -784,14 +785,31 @@ foreach ($pedido['itens'] as $it) {
                     foreach ($pedido['itens'] as $it): 
                         $sub = (float)$it['quantidade'] * (float)($it['preco_unitario'] ?? 0);
                         
-                        // Decodificação de variações
+                        // Cores: a cor do produto e as peças pela receita do item (base nova);
+                        // sem receita, o que veio gravado no pedido (variacoes_json / cor_variacao).
                         $variacoesTxt = [];
-                        if (!empty($it['variacoes_json'])) {
+                        $corProduto = trim((string) ($it['cor_do_produto'] ?? ''));
+                        if ($corProduto !== '') $variacoesTxt[] = 'Cor: <b>' . htmlspecialchars($corProduto) . '</b>';
+                        $porPeca = [];
+                        foreach (receitaDoItem($pdo, (int) $it['id']) as $l) {
+                            if ($l['peca_id'] === 0) continue;
+                            $stNomePeca = $stNomePeca ?? $pdo->prepare('SELECT nome FROM produto_pecas WHERE id = :id');
+                            $stNomePeca->execute(['id' => $l['peca_id']]);
+                            $nomePeca = (string) ($stNomePeca->fetchColumn() ?: 'Peça');
+                            $porPeca[$nomePeca][] = [$l['quantidade'], $l['cor'] !== '' ? $l['cor'] : 'Sem cor definida'];
+                        }
+                        foreach ($porPeca as $nomePeca => $cores) {
+                            $txtCores = count($cores) === 1
+                                ? $cores[0][1]
+                                : implode(' + ', array_map(fn($c) => $c[0] . ' ' . $c[1], $cores));
+                            $variacoesTxt[] = htmlspecialchars($nomePeca) . ': <b>' . htmlspecialchars($txtCores) . '</b>';
+                        }
+                        if (!$porPeca && !empty($it['variacoes_json'])) {
                             $varData = json_decode($it['variacoes_json'], true);
                             if (is_array($varData) && ($varData['tipo'] ?? '') === 'composto' && !empty($varData['pecas'])) {
                                 foreach ($varData['pecas'] as $pc) {
-                                    $pNome = $pc['peca_nome'] ?? 'Peça';
-                                    $pCor = $pc['cor'] ?? 'Padrão';
+                                    $pNome = htmlspecialchars((string) ($pc['peca_nome'] ?? 'Peça'));
+                                    $pCor = htmlspecialchars((string) ($pc['cor'] ?? 'Padrão'));
                                     $variacoesTxt[] = "{$pNome}: <b>{$pCor}</b>";
                                 }
                             } elseif (is_array($varData) && ($varData['tipo'] ?? '') === 'multicor_ams' && !empty($varData['cores'])) {
@@ -857,13 +875,14 @@ foreach ($pedido['itens'] as $it) {
                     Peso total: <b><?= number_format((float)($pedido['peso_total_gramas'] ?? 0), 1, ',', '.') ?> g</b>
                 </div>
                 <?php 
-                $coresDist = $pedido['cores_total'] ?? [];
+                // DEF-10: a chave certa é consumo_cores (lista de {cor, gramas})
+                $coresDist = array_filter($pedido['consumo_cores'] ?? [], fn($c) => (float) ($c['gramas'] ?? 0) > 0);
                 if (!empty($coresDist)): 
                 ?>
                 <div style="margin-top:6px;font-size:11px;color:#475569;">Distribuição por cor de filamento:</div>
                 <div class="cores-filamento-lista">
-                    <?php foreach ($coresDist as $cor => $gramas): ?>
-                        <span class="cor-filamento-item">🎨 <b><?= htmlspecialchars($cor) ?>:</b> <?= number_format((float)$gramas, 1, ',', '.') ?>g</span>
+                    <?php foreach ($coresDist as $c): ?>
+                        <span class="cor-filamento-item">🎨 <b><?= htmlspecialchars((string) $c['cor']) ?>:</b> <?= number_format((float) $c['gramas'], 1, ',', '.') ?>g</span>
                     <?php endforeach; ?>
                 </div>
                 <?php endif; ?>

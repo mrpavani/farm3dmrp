@@ -1,5 +1,7 @@
 // Módulo Pedidos: lista + formulário em modal (FormPedido) + modal de detalhes
 let pedidos = [];
+let soAtrasados = false; // cartão "Atrasados": prazo vencido e ainda não pronto
+const estaAtrasado = p => ['aberto', 'em_producao'].includes(p.status) && App.diasAte(p.data_entrega_prometida) < 0;
 
 const STATUS = { aberto: 'Aberto', em_producao: 'Em produção', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
 const STATUS_ESTOQUE = { ...STATUS, aberto: 'Aberta', pronto: 'Pronta', entregue: 'Concluída', cancelado: 'Cancelada' };
@@ -17,6 +19,7 @@ async function carregar() {
         pedidos = [];
     }
     if (st === 'pendentes') pedidos = pedidos.filter(p => !['entregue', 'cancelado'].includes(p.status));
+    if (st !== 'pendentes') soAtrasados = false;
     renderizar();
 }
 
@@ -41,9 +44,9 @@ function acoes(p) {
     `);
 
     // 2.5 Botão Vincular Estoque Rápido (se houver estoque pronto para atender este pedido)
-    const temEstoqueParaAlocar = !finalizado && p.itens.some(i => {
+    const temEstoqueParaAlocar = !estoque && !finalizado && p.itens.some(i => {
         const falta = Number(i.quantidade) - Number(i.quantidade_produzida || 0);
-        const est = Number(i.produto_estoque || 0);
+        const est = Number(i.livre_da_cor ?? i.produto_estoque ?? 0);
         return falta > 0 && est > 0;
     });
     if (temEstoqueParaAlocar) {
@@ -103,9 +106,9 @@ function renderizarKpis() {
     const emProducao = pedidos.filter(p => p.status === 'em_producao').length;
     const prontos = pedidos.filter(p => p.status === 'pronto').length;
     const entregues = pedidos.filter(p => p.status === 'entregue').length;
-    const atrasados = pedidos.filter(p => ['aberto', 'em_producao'].includes(p.status) && App.diasAte(p.data_entrega_prometida) < 0).length;
+    const atrasados = pedidos.filter(estaAtrasado).length;
 
-    const filtroAtual = $('filtroStatus').value;
+    const filtroAtual = soAtrasados ? 'atrasados' : $('filtroStatus').value;
 
     const cards = [
         { rotulo: 'Em Aberto', valor: totalAbertos, status: 'aberto', cls: 'kpi-aberto', icone: '⏳' },
@@ -129,20 +132,23 @@ function renderizarKpis() {
 
 function filtrarPorKpi(status) {
     if (status === 'atrasados') {
+        const ligar = !soAtrasados;
         $('filtroStatus').value = 'pendentes';
         $('busca').value = '';
-    } else {
-        $('filtroStatus').value = $('filtroStatus').value === status ? '' : status;
+        carregar().then(() => { soAtrasados = ligar; renderizar(); });
+        return;
     }
+    soAtrasados = false;
+    $('filtroStatus').value = $('filtroStatus').value === status ? '' : status;
     carregar();
 }
 
-function formatarItemLinhaTabela(i, pedidoId) {
+function formatarItemLinhaTabela(i, pedidoId, ehEstoque = false) {
     const qtd = i.quantidade;
     const nome = i.produto_nome || 'Produto';
-    const corVar = (i.cor_variacao || '').trim();
+    const corVar = (i.cor_nome || i.cor_variacao || '').trim();
     const restante = Number(i.quantidade) - Number(i.quantidade_produzida || 0);
-    const est = Number(i.produto_estoque || 0);
+    const est = ehEstoque ? 0 : Number(i.livre_da_cor ?? i.produto_estoque ?? 0);
 
     let tagCor = '';
     if (corVar) {
@@ -158,7 +164,7 @@ function formatarItemLinhaTabela(i, pedidoId) {
 
     let badgeEstoque = '';
     if (restante > 0 && est > 0) {
-        badgeEstoque = `<span class="badge-estoque-disp" title="Há ${est} un. prontas em estoque para vincular">📦 ${Math.min(restante, est)} em estoque</span>`;
+        badgeEstoque = `<span class="badge-estoque-disp" title="Há ${est} un. livres desta cor para reservar">📦 ${Math.min(restante, est)} em estoque</span>`;
     }
 
     return `
@@ -187,7 +193,7 @@ function renderizar() {
     renderizarKpis();
 
     const termo = App.normalizar($('busca').value.trim());
-    const lista = pedidos.filter(p => !termo || App.normalizar(
+    const lista = pedidos.filter(p => !soAtrasados || estaAtrasado(p)).filter(p => !termo || App.normalizar(
         `#${p.id} ${p.id} ${p.cliente_nome || 'estoque'} ${p.cliente_cidade || ''} ${p.itens.map(i => i.produto_nome).join(' ')}`
     ).includes(termo));
 
@@ -217,14 +223,14 @@ function renderizar() {
         const LIMITE_ITENS_TABELA = 3;
         let htmlItens = '';
         if (p.itens.length <= LIMITE_ITENS_TABELA) {
-            htmlItens = p.itens.map(i => formatarItemLinhaTabela(i, p.id)).join('');
+            htmlItens = p.itens.map(i => formatarItemLinhaTabela(i, p.id, estoque)).join('');
         } else {
             const visiveis = p.itens.slice(0, LIMITE_ITENS_TABELA);
             const extras = p.itens.slice(LIMITE_ITENS_TABELA);
             htmlItens = `
-                ${visiveis.map(i => formatarItemLinhaTabela(i, p.id)).join('')}
+                ${visiveis.map(i => formatarItemLinhaTabela(i, p.id, estoque)).join('')}
                 <div class="bloco-itens-extras" id="extras-pedido-${p.id}" hidden style="display:flex;flex-direction:column;gap:4px;">
-                    ${extras.map(i => formatarItemLinhaTabela(i, p.id)).join('')}
+                    ${extras.map(i => formatarItemLinhaTabela(i, p.id, estoque)).join('')}
                 </div>
                 <button type="button" class="btn-toggle-mais-itens" onclick="toggleMaisItens(${p.id}, this)" title="Clique para ver os outros produtos deste pedido">
                     + ${extras.length} outro${extras.length === 1 ? '' : 's'} produto${extras.length === 1 ? '' : 's'}...
@@ -377,9 +383,10 @@ async function verDetalhes(id) {
     $('detTotalItensBadge').textContent = `${p.itens.length} produto${p.itens.length === 1 ? '' : 's'} no pedido`;
 
     // Botão de Vincular Todo o Estoque Disponível
-    const podeAlocarAlgo = !finalizado && p.itens.some(it => {
+    detalheAtual = p;
+    const podeAlocarAlgo = !estoque && !finalizado && p.itens.some(it => {
         const falta = Number(it.quantidade) - Number(it.quantidade_produzida || 0);
-        const est = Number(it.produto_estoque || 0);
+        const est = Number(it.livre_da_cor ?? it.produto_estoque ?? 0);
         return falta > 0 && est > 0;
     });
 
@@ -396,11 +403,20 @@ async function verDetalhes(id) {
         const qTotal = Number(it.quantidade);
         const qEstoque = Number(it.quantidade_estoque || 0);
         const qRestante = Math.max(0, qTotal - qProd);
-        const qEstDisponivel = Number(it.produto_estoque || 0);
+        const qEstDisponivel = estoque ? 0 : Number(it.livre_da_cor ?? it.produto_estoque ?? 0);
+        const qReservado = Number(it.reservado) || 0;
         const itemPct = qTotal ? Math.round(qProd / qTotal * 100) : 0;
 
+        // Cor do produto e, pela receita do item, a cor de cada peça
         let variacoesHtml = '';
-        if (it.variacoes_json) {
+        const linhasReceita = (it.receita || []).filter(l => l.peca_id > 0);
+        if (it.cor_nome || linhasReceita.length) {
+            const chips = [];
+            if (it.cor_nome) chips.push(`<span class="chip-peca-detalhe"><span class="chip-peca-nome">🎨 Cor:</span><span class="chip-peca-cor-val">${App.esc(it.cor_nome)}</span></span>`);
+            linhasReceita.forEach(l => chips.push(`<span class="chip-peca-detalhe"><span class="chip-peca-nome">🧩 ${App.esc(l.nome)}</span><span class="chip-peca-cor-val">${l.quantidade}×</span></span>`));
+            variacoesHtml = `<div class="det-pecas-cores-grid">${chips.join('')}</div>`;
+        }
+        if (!variacoesHtml && it.variacoes_json) {
             try {
                 const varData = typeof it.variacoes_json === 'string' ? JSON.parse(it.variacoes_json) : it.variacoes_json;
                 if (varData && varData.tipo === 'composto' && Array.isArray(varData.pecas)) {
@@ -410,7 +426,7 @@ async function verDetalhes(id) {
                             <span class="chip-peca-cor-val">${App.esc(pc.cor || 'Padrão')}</span>
                         </span>
                     `).join('') + `</div>`;
-                } else if (varData && varData.tipo === 'multicor_ams' && Array.isArray(varData.cores)) {
+                } else if (varData && varData.tipo === 'multicor_ams' && Array.isArray(varData.cores) && varData.cores.length) {
                     variacoesHtml = `<div style="font-size:11px;color:var(--text-3);margin-top:4px;">Multicor AMS: ` +
                         varData.cores.map(c => `${App.esc(c.cor)} (${c.gramas_1un}g)`).join(' + ') + `</div>`;
                 }
@@ -423,12 +439,23 @@ async function verDetalhes(id) {
             </div>`;
         }
 
+        // Reserva deste item e os botões da base nova (sempre um clique; nada é automático)
+        const extras = [];
+        if (qReservado > 0) extras.push(`<span style="font-size:11px;font-weight:600;color:#0369a1;">🔒 reservado ${qReservado}</span>`);
+        if (!finalizado && qReservado > 0) {
+            extras.push(`<button type="button" class="btn-acao-desvincular" onclick="devolverAoLivreItem(${p.id}, ${it.id})" title="Tirar da reserva: volta ao estoque livre ou passa para outro pedido">↩ Devolver ao livre</button>`);
+        }
+        if (!finalizado && qProd === 0 && linhasReceita.length) {
+            extras.push(`<button type="button" class="btn-acao-desvincular" onclick="trocarCorDoItem(${p.id}, ${it.id})" title="Trocar a cor de uma peça só neste pedido">🎨 Trocar cor</button>`);
+        }
+        const extrasHtml = extras.length ? `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:6px;">${extras.join('')}</div>` : '';
+
         let celulaAcao = '';
         if (qRestante > 0 && qEstDisponivel > 0 && !finalizado) {
             const maxAlocar = Math.min(qRestante, qEstDisponivel);
             celulaAcao = `
                 <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
-                    <span style="font-size:11px;color:#0284c7;font-weight:600;">Estoque: <b>${qEstDisponivel} un.</b></span>
+                    <span style="font-size:11px;color:#0284c7;font-weight:600;">Livre${it.cor_nome ? ' ' + App.esc(it.cor_nome) : ''}: <b>${qEstDisponivel} un.</b></span>
                     <button type="button" class="btn-acao-vincular" onclick="alocarEstoqueItem(${p.id}, ${it.id}, ${qRestante}, ${qEstDisponivel}, '${App.esc(it.produto_nome)}')">
                         📦 Vincular (${maxAlocar})
                     </button>
@@ -441,7 +468,7 @@ async function verDetalhes(id) {
                     <span class="badge-item-estoque" style="font-size:11px;color:#0369a1;background:#e0f2fe;padding:2px 7px;border-radius:4px;font-weight:600;">
                         📦 ${qEstoque} do estoque
                     </span>
-                    ${!finalizado ? `
+                    ${!finalizado && qReservado === 0 ? `
                         <button type="button" class="btn-acao-desvincular" onclick="desalocarEstoqueItem(${p.id}, ${it.id}, ${qEstoque}, '${App.esc(it.produto_nome)}')">
                             ↺ Devolver
                         </button>
@@ -451,8 +478,9 @@ async function verDetalhes(id) {
         } else if (qRestante === 0) {
             celulaAcao = `<span style="font-size:12px;font-weight:600;color:var(--success, #16a34a);">✓ 100% pronto</span>`;
         } else {
-            celulaAcao = `<span style="font-size:11.5px;color:var(--text-3);">Sem estoque (${qRestante} a fabricar)</span>`;
+            celulaAcao = `<span style="font-size:11.5px;color:var(--text-3);">${estoque ? `${qRestante} a fabricar` : `Sem estoque (${qRestante} a fabricar)`}</span>`;
         }
+        celulaAcao += extrasHtml;
 
         return `
             <tr style="border-bottom:1px solid var(--border);">
@@ -491,8 +519,8 @@ async function verDetalhes(id) {
     $('detValorTotal').textContent = App.fmtMoeda.format(valorTotal);
 
     // Distribuição de filamento por cor
-    const coresDist = p.cores_futuro || p.cores_total || {};
-    const entries = Object.entries(coresDist).filter(([, g]) => Number(g) > 0);
+    // DEF-11: a API manda consumo_cores_futuro como lista [{cor, gramas}]
+    const entries = (p.consumo_cores_futuro || []).map(c => [c.cor, c.gramas]).filter(([, g]) => Number(g) > 0);
     if (entries.length) {
         $('detCoresDistribuicaoBloco').hidden = false;
         $('detCoresChips').innerHTML = entries.map(([c, g]) => `
@@ -603,6 +631,24 @@ async function alocarEstoquePedidoRapido(pedidoId, dentroModal = false) {
     });
 }
 window.alocarEstoquePedidoRapido = alocarEstoquePedidoRapido;
+
+// Devolver ao livre / Trocar cor (detalhes do pedido)
+let detalheAtual = null;
+const itemDoDetalhe = itemId => (detalheAtual?.itens || []).find(i => Number(i.id) === Number(itemId));
+async function recarregarDetalhe(pedidoId) {
+    await carregar();
+    if ($('modalDetalhesPedido') && !$('modalDetalhesPedido').hidden) verDetalhes(pedidoId);
+}
+async function devolverAoLivreItem(pedidoId, itemId) {
+    const it = itemDoDetalhe(itemId);
+    if (it) await App.devolverAoLivre(pedidoId, it, () => recarregarDetalhe(pedidoId));
+}
+async function trocarCorDoItem(pedidoId, itemId) {
+    const it = itemDoDetalhe(itemId);
+    if (it) await App.trocarCorItem(pedidoId, it, () => recarregarDetalhe(pedidoId));
+}
+window.devolverAoLivreItem = devolverAoLivreItem;
+window.trocarCorDoItem = trocarCorDoItem;
 
 (async function init() {
     await carregar();
