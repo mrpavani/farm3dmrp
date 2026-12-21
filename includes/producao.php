@@ -100,6 +100,10 @@ function registrarImpressaoPeca(PDO $pdo, int $pecaVarianteId, int $qtd, ?int $u
 function planoDeMontagem(PDO $pdo, array $produtoVariante, int $qtd, ?int $pedidoItemId): array {
     $receita = $pedidoItemId ? receitaDoItem($pdo, $pedidoItemId) : receitaDaCor($pdo, $produtoVariante['id']);
     $receita = array_values(array_filter($receita, fn($l) => $l['peca_id'] > 0));
+    if ($receita && ($p = problemaDaReceita($pdo, $produtoVariante['produto_id'], $receita))) {
+        throw new Exception("A receita de {$produtoVariante['nome']} não fecha com a ficha técnica. $p. "
+            . ($pedidoItemId ? 'Acerte em Cores e contagem ou, se o pedido tem troca de cor, no próprio pedido.' : 'Acerte em Cores e contagem.'));
+    }
     $grupos = [];
     if ($receita) {
         foreach ($receita as $l) $grupos[] = ['nome' => $l['nome'], 'por_un' => $l['quantidade'], 'variantes' => [$l['peca_variante_id']]];
@@ -239,8 +243,8 @@ function producaoRapidaSimples(PDO $pdo, int $produtoVarianteId, int $qtd, ?int 
 function ajustarSaldoLivre(PDO $pdo, int $varianteId, int $novoSaldo, string $motivo, ?int $usuarioId): array {
     if ($novoSaldo < 0) throw new Exception('O saldo não pode ser negativo.');
     return emTransacao($pdo, function () use ($pdo, $varianteId, $novoSaldo, $motivo, $usuarioId) {
-        $pdo->prepare('SELECT id FROM estoque_variantes WHERE id = :id FOR UPDATE')->execute(['id' => $varianteId]);
-        $antes = saldo($pdo, $varianteId, 'livre');
+        travarVariantes($pdo, [$varianteId]);
+        $antes = saldoTravado($pdo, $varianteId, 'livre');
         $delta = $novoSaldo - $antes;
         $motivo = trim($motivo);
         if ($delta !== 0) {

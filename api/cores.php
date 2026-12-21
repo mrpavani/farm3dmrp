@@ -21,6 +21,7 @@ try {
     }
     if ($method === 'POST') {
         $b = readJsonBody();
+        unset($_SESSION['selo_cores']); // o selo do menu refaz a conta
         $uid = (int) $usuario['id'];
         switch ($b['acao'] ?? '') {
             case 'salvar_cores':

@@ -36,7 +36,13 @@ function pedidoTravado(PDO $pdo, int $pedidoId): array {
     return $p;
 }
 
+// Trava o pedido antes do item, na mesma ordem das telas de Pedidos.
 function itemComProduto(PDO $pdo, int $itemId): array {
+    $pe = $pdo->prepare('SELECT pedido_id FROM pedido_itens WHERE id = :id');
+    $pe->execute(['id' => $itemId]);
+    $pedidoId = (int) $pe->fetchColumn();
+    if (!$pedidoId) throw new Exception('Item do pedido não encontrado.');
+    pedidoTravado($pdo, $pedidoId);
     $st = $pdo->prepare('SELECT pi.*, pr.nome AS produto_nome FROM pedido_itens pi JOIN produtos pr ON pr.id = pi.produto_id WHERE pi.id = :id FOR UPDATE');
     $st->execute(['id' => $itemId]);
     $it = $st->fetch(PDO::FETCH_ASSOC);
@@ -63,7 +69,21 @@ function varianteDoItem(PDO $pdo, array $item): int {
     }
     $vid = resolverVarianteDoItem($pdo, (int) $item['produto_id'], null, $item['cor_variacao'] ?? null);
     $pdo->prepare('UPDATE pedido_itens SET produto_variante_id = :v WHERE id = :id')->execute(['v' => $vid, 'id' => $item['id']]);
+    levarProntasParaACor($pdo, (int) $item['id'], $vid, null);
     return $vid;
+}
+
+// As unidades do produto já reservadas para o item acompanham a cor dele ("Sem cor definida" -> cor).
+function levarProntasParaACor(PDO $pdo, int $itemId, int $varianteId, ?int $usuarioId): void {
+    $movs = [];
+    $ref = ['reservado_pedido', (string) $itemId];
+    foreach (reservasDoItem($pdo, $itemId) as [$de, $q]) {
+        if ($de === $varianteId || (varianteSalva($pdo, $de)['peca_id'] ?? 0) !== 0) continue;
+        $ctx = ['pedido_item_id' => $itemId, 'usuario_id' => $usuarioId, 'observacoes' => 'Cor do item definida: ' . varianteSalva($pdo, $varianteId)['nome']];
+        $movs[] = ['variante_id' => $de, 'de' => $ref, 'para' => null, 'qtd' => $q, 'motivo' => 'cor_definida', 'ctx' => $ctx];
+        $movs[] = ['variante_id' => $varianteId, 'de' => null, 'para' => $ref, 'qtd' => $q, 'motivo' => 'cor_definida', 'ctx' => $ctx];
+    }
+    if ($movs) moverVarios($pdo, $movs);
 }
 
 // Todas as reservas de pedido deste item (produto e peças): [[variante_id, qtd], ...]
@@ -241,7 +261,8 @@ function entregarPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): void {
         }
         foreach (itensDoPedido($pdo, $pedidoId) as $it) {
             foreach (reservasDoItem($pdo, (int) $it['id']) as [$variante, $q]) {
-                $doProduto = $variante === (int) $it['produto_variante_id'];
+                // Unidade do produto sai com o pedido, seja qual for a cor gravada; peça solta volta
+                $doProduto = (varianteSalva($pdo, $variante)['peca_id'] ?? 0) === 0;
                 moverSaldo($pdo, $variante, ['reservado_pedido', (string) $it['id']], $doProduto ? null : ['livre', ''], $q,
                     $doProduto ? 'entrega' : 'devolucao',
                     ['pedido_item_id' => (int) $it['id'], 'usuario_id' => $usuarioId, 'observacoes' => "Entrega do pedido #$pedidoId"]);
@@ -268,20 +289,30 @@ function cancelarPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): void {
     });
 }
 
-// Reabrir um entregue: o que saiu volta à reserva (reabertura). Reabrir um cancelado:
-// recalcula o status (nada reservado). Devolve o status novo.
+// Reabrir um entregue: o que saiu volta à reserva (reabertura), na cor gravada no item, mesmo
+// que seja "Sem cor definida". Reabrir um cancelado: começa do zero, nada reservado (o sistema
+// antigo deixava o contador de prontas). Devolve o status novo.
 function reabrirPedido(PDO $pdo, int $pedidoId, ?int $usuarioId): string {
     return emTransacao($pdo, function () use ($pdo, $pedidoId, $usuarioId) {
         $pedido = pedidoTravado($pdo, $pedidoId);
         if (!in_array($pedido['status'], ['entregue', 'cancelado'], true)) throw new Exception('Só pedidos entregues ou cancelados podem ser reabertos.');
         if ($pedido['status'] === 'entregue' && $pedido['tipo'] === 'venda') {
             foreach (itensDoPedido($pdo, $pedidoId) as $it) {
-                $q = (int) $it['quantidade_produzida'] - (int) ($it['produto_variante_id'] ? saldo($pdo, (int) $it['produto_variante_id'], 'reservado_pedido', (string) $it['id']) : 0);
+                if ((int) $it['quantidade_produzida'] <= 0) continue;
+                $variante = (int) $it['produto_variante_id'];
+                if (!$variante) {
+                    try { $variante = varianteDoItem($pdo, $it); }
+                    catch (Exception $e) { $variante = varianteDe($pdo, (int) $it['produto_id'], 0, '', true)['id']; }
+                    $pdo->prepare('UPDATE pedido_itens SET produto_variante_id = :v WHERE id = :id')->execute(['v' => $variante, 'id' => $it['id']]);
+                }
+                $q = (int) $it['quantidade_produzida'] - saldo($pdo, $variante, 'reservado_pedido', (string) $it['id']);
                 if ($q <= 0) continue;
-                $variante = varianteDoItem($pdo, $it);
                 moverSaldo($pdo, $variante, null, ['reservado_pedido', (string) $it['id']], $q, 'reabertura',
                     ['pedido_item_id' => (int) $it['id'], 'usuario_id' => $usuarioId, 'observacoes' => "Reabertura do pedido #$pedidoId"]);
             }
+        }
+        if ($pedido['status'] === 'cancelado') {
+            $pdo->prepare('UPDATE pedido_itens SET quantidade_produzida = 0, quantidade_estoque = 0 WHERE pedido_id = :p')->execute(['p' => $pedidoId]);
         }
         return recalcularStatusPedido($pdo, $pedidoId, true);
     });

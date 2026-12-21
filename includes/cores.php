@@ -343,7 +343,8 @@ function progressoDasCores(PDO $pdo): array {
             WHERE v.produto_id = :p AND v.cor = '' AND s.`local` = 'livre'");
         $st->execute(['p' => $id]);
         $semCorLivre = (int) $st->fetchColumn();
-        $it = $pdo->prepare('SELECT pi.*, pe.status, pe.tipo AS pedido_tipo FROM pedido_itens pi JOIN pedidos pe ON pe.id = pi.pedido_id WHERE pi.produto_id = :p');
+        $it = $pdo->prepare("SELECT pi.*, pe.status, pe.tipo AS pedido_tipo FROM pedido_itens pi JOIN pedidos pe ON pe.id = pi.pedido_id
+            WHERE pi.produto_id = :p AND pe.status NOT IN ('entregue', 'cancelado')");
         $it->execute(['p' => $id]);
         $itensSemCor = count(array_filter($it->fetchAll(PDO::FETCH_ASSOC), fn($i) => itemSemCor($pdo, $i)));
 
@@ -354,7 +355,10 @@ function progressoDasCores(PDO $pdo): array {
             $vs->execute(['p' => $id]);
             $varProd = $vs->fetchAll(PDO::FETCH_COLUMN);
             if (!$varProd) $faltaCores = true;
-            foreach ($varProd as $v) if (!receitaDaCor($pdo, (int) $v)) $semReceita = true;
+            foreach ($varProd as $v) {
+                $r = receitaDaCor($pdo, (int) $v);
+                if (!$r || problemaDaReceita($pdo, $id, $r) !== null) $semReceita = true;
+            }
         } else {
             $faltaCores = $p['modo_cores'] === null && itemTemCores($pdo, $id, 0);
             $semReceita = false;
@@ -406,6 +410,28 @@ function acertarListaDeCores(PDO $pdo, string $tabela, string $fk, int $id, arra
     }
 }
 
+// Pesos das cores conforme o modo. Opções: cada cor gasta a peça inteira (o cadastro antigo
+// guardava partes, ou nada). Juntas: os pesos voltam a somar a peça.
+// $antes = cores do cadastro antes de gravar; $modoAntes = modo que valia para elas.
+function acertarPesosDasCores(PDO $pdo, string $tabela, string $fk, int $id, float $pesoItem, string $modo, ?string $modoAntes, array $antes): void {
+    if ($pesoItem <= 0) return;
+    if ($modo === 'variantes') {
+        $soFaltando = $modoAntes === 'variantes' || !pesosSaoPartes($antes, $pesoItem) ? ' AND COALESCE(peso_gramas, 0) <= 0' : '';
+        $pdo->prepare("UPDATE `$tabela` SET peso_gramas = :p WHERE `$fk` = :id$soFaltando")->execute(['p' => $pesoItem, 'id' => $id]);
+    } elseif ($modoAntes === 'variantes') {
+        $st = $pdo->prepare("SELECT COALESCE(SUM(peso_gramas), 0) FROM `$tabela` WHERE `$fk` = :id");
+        $st->execute(['id' => $id]);
+        $soma = (float) $st->fetchColumn();
+        if ($soma > 0) $pdo->prepare("UPDATE `$tabela` SET peso_gramas = peso_gramas * :f WHERE `$fk` = :id")->execute(['f' => $pesoItem / $soma, 'id' => $id]);
+    }
+}
+
+function coresComPeso(PDO $pdo, string $tabela, string $fk, int $id): array {
+    $st = $pdo->prepare("SELECT cor, peso_gramas FROM `$tabela` WHERE `$fk` = :id");
+    $st->execute(['id' => $id]);
+    return array_values(array_filter($st->fetchAll(PDO::FETCH_ASSOC), fn($c) => corDeCadastroValida($c['cor'])));
+}
+
 function guardarHex(PDO $pdo, int $produtoId, int $pecaId, array $cores): void {
     foreach ($cores as $c) {
         $hex = (string) ($c['cor_hex'] ?? '');
@@ -454,7 +480,7 @@ function coresDaComposicao(PDO $pdo, int $produtoId, int $pecaId, ?string $modoA
 //       receitas: [{cor_produto, linhas: [{peca_id, cor, quantidade}]}]}
 function salvarCoresGuiado(PDO $pdo, array $b): void {
     $produtoId = (int) ($b['produto_id'] ?? 0);
-    $st = $pdo->prepare('SELECT id, nome, modo_cores FROM produtos WHERE id = :id');
+    $st = $pdo->prepare('SELECT id, nome, modo_cores, peso_gramas FROM produtos WHERE id = :id');
     $st->execute(['id' => $produtoId]);
     $prod = $st->fetch(PDO::FETCH_ASSOC);
     if (!$prod) throw new Exception('Produto não encontrado.');
@@ -490,7 +516,9 @@ function salvarCoresGuiado(PDO $pdo, array $b): void {
                 $nomeComp = $pb['nome_composicao'] !== '' ? $pb['nome_composicao'] : implode(' + ', array_map(fn($c) => trim($c['cor']), $pb['cores']));
                 prepararVariantes($pdo, $produtoId, $pid, $pb['modo'] === 'composicao'
                     ? coresDaComposicao($pdo, $produtoId, $pid, $pecas[$pid]['modo_cores'], $nomeComp) : $pb['cores']);
+                $antes = coresComPeso($pdo, 'produto_pecas_cores', 'peca_id', $pid);
                 acertarListaDeCores($pdo, 'produto_pecas_cores', 'peca_id', $pid, $pb['cores']);
+                acertarPesosDasCores($pdo, 'produto_pecas_cores', 'peca_id', $pid, (float) $pecas[$pid]['peso_gramas'], $pb['modo'], $pecas[$pid]['modo_cores'], $antes);
                 $pdo->prepare('UPDATE produto_pecas SET modo_cores = :m WHERE id = :id')->execute(['m' => $pb['modo'], 'id' => $pid]);
                 if ($pb['modo'] === 'composicao') definirNomeDaComposicao($pdo, $produtoId, $pid, $nomeComp);
                 sincronizarVariantesDaPeca($pdo, $pid);
@@ -522,7 +550,9 @@ function salvarCoresGuiado(PDO $pdo, array $b): void {
             $nomeComp = trim((string) ($b['nome_composicao'] ?? '')) ?: implode(' + ', array_map(fn($c) => trim($c['cor']), $coresProduto));
             prepararVariantes($pdo, $produtoId, 0, $modo === 'composicao' && $coresProduto
                 ? coresDaComposicao($pdo, $produtoId, 0, $prod['modo_cores'], $nomeComp) : $coresProduto);
+            $antes = coresComPeso($pdo, 'produto_cores', 'produto_id', $produtoId);
             acertarListaDeCores($pdo, 'produto_cores', 'produto_id', $produtoId, $coresProduto);
+            acertarPesosDasCores($pdo, 'produto_cores', 'produto_id', $produtoId, (float) $prod['peso_gramas'], $modo, $prod['modo_cores'], $antes);
             $pdo->prepare('UPDATE produtos SET modo_cores = :m WHERE id = :id')->execute(['m' => $modo, 'id' => $produtoId]);
             if ($modo === 'composicao' && $coresProduto) {
                 definirNomeDaComposicao($pdo, $produtoId, 0, $nomeComp);
@@ -606,10 +636,16 @@ function receitaDaCombinacao(PDO $pdo, int $pedidoItemId, int $produtoVarianteId
 // produto; cada peça para a cor dela na receita do item).
 function definirCorDoItem(PDO $pdo, int $pedidoItemId, int $produtoVarianteId, ?array $receita, ?int $usuarioId): void {
     emTransacao($pdo, function () use ($pdo, $pedidoItemId, $produtoVarianteId, $receita, $usuarioId) {
-        $it = itemDoPedido($pdo, $pedidoItemId, true);
+        $it = itemComProduto($pdo, $pedidoItemId);
+        $status = (string) $pdo->query('SELECT status FROM pedidos WHERE id = ' . (int) $it['pedido_id'])->fetchColumn();
+        if (in_array($status, ['entregue', 'cancelado'], true)) throw new Exception("O pedido está $status; a cor não muda mais.");
         $v = varianteSalva($pdo, $produtoVarianteId);
         if (!$v || $v['produto_id'] !== (int) $it['produto_id'] || $v['peca_id'] !== 0 || $v['cor'] === '') {
             throw new Exception('Escolha uma cor deste produto.');
+        }
+        $atual = $it['produto_variante_id'] ? varianteSalva($pdo, (int) $it['produto_variante_id']) : null;
+        if ($atual && $atual['cor'] !== '' && $atual['id'] !== $v['id'] && (int) $it['quantidade_produzida'] > 0) {
+            throw new Exception("Este item já tem unidades prontas em {$atual['cor']}. Devolva ao livre antes de mudar a cor.");
         }
         $pdo->prepare('UPDATE pedido_itens SET produto_variante_id = :v WHERE id = :id')->execute(['v' => $v['id'], 'id' => $pedidoItemId]);
         if ($receita) {
@@ -624,7 +660,8 @@ function definirCorDoItem(PDO $pdo, int $pedidoItemId, int $produtoVarianteId, ?
             $pdo->prepare('DELETE FROM pedido_item_receita WHERE pedido_item_id = :i')->execute(['i' => $pedidoItemId]);
         }
 
-        // Reservas da "Sem cor" deste item vão para a cor
+        // Reservas deste item vão para a cor: o produto inteiro e as peças que estavam "Sem cor"
+        levarProntasParaACor($pdo, $pedidoItemId, $v['id'], $usuarioId);
         $destinoDaPeca = [];
         foreach (receitaDoItem($pdo, $pedidoItemId) as $l) if ($l['peca_id'] > 0) $destinoDaPeca[$l['peca_id']] ??= $l['peca_variante_id'];
         $movs = [];
@@ -632,7 +669,7 @@ function definirCorDoItem(PDO $pdo, int $pedidoItemId, int $produtoVarianteId, ?
         foreach (reservasDoItem($pdo, $pedidoItemId) as [$varId, $q]) {
             $origem = varianteSalva($pdo, $varId);
             if (!$origem || $origem['cor'] !== '') continue;
-            $destino = $origem['peca_id'] === 0 ? $v['id'] : ($destinoDaPeca[$origem['peca_id']] ?? null);
+            $destino = $destinoDaPeca[$origem['peca_id']] ?? null;
             if (!$destino) continue;
             $ref = ['reservado_pedido', (string) $pedidoItemId];
             $movs[] = ['variante_id' => $varId, 'de' => $ref, 'para' => null, 'qtd' => $q, 'motivo' => 'cor_definida', 'ctx' => $ctx];
@@ -658,20 +695,15 @@ function filaParaReservar(PDO $pdo): array {
     $st = $pdo->query("SELECT v.id FROM estoque_variantes v JOIN estoque_saldos s ON s.variante_id = v.id
         WHERE v.peca_id = 0 AND v.cor <> '' AND s.`local` = 'livre' AND s.quantidade > 0 ORDER BY v.produto_id, v.cor");
     $cli = $pdo->prepare('SELECT c.nome FROM pedidos pe LEFT JOIN clientes c ON c.id = pe.cliente_id WHERE pe.id = :id');
-    $pecasDaReceita = function (array $linhas): array {
-        $q = array_column($linhas, 'quantidade', 'peca_variante_id');
-        ksort($q);
-        return $q;
-    };
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $vid) {
         $espera = prioridadeDosItens($pdo, (int) $vid, 'produto');
         if (!$espera) continue;
-        $padrao = $pecasDaReceita(receitaDaCor($pdo, (int) $vid));
+        $padrao = quantidadesDaReceita(receitaDaCor($pdo, (int) $vid));
         foreach ($espera as &$e) {
             $cli->execute(['id' => $e['pedido_id']]);
             $e['cliente'] = $cli->fetchColumn() ?: null;
             // Receita do pedido diferente da receita da cor: a unidade pronta pode não servir
-            $e['tem_troca'] = $pecasDaReceita(receitaDoItem($pdo, $e['pedido_item_id'])) != $padrao;
+            $e['tem_troca'] = quantidadesDaReceita(receitaDoItem($pdo, $e['pedido_item_id'])) != $padrao;
         }
         unset($e);
         $v = varianteSalva($pdo, (int) $vid);

@@ -13,22 +13,22 @@ window.FormPedido = (() => {
     let tipo = 'venda';
     let callback = null;
     let itemEmEdicaoCores = null;
-    const detalhes = {}; // id do produto -> {variantes, receitas} (base nova de estoque por cor)
+    const detalhes = {}; // id do produto -> {variantes, receitas, modo_cores} (base nova de estoque por cor)
 
     async function detalheProduto(id) {
         if (!(id in detalhes)) {
             try {
                 const d = await App.api(`api/produtos.php?id=${id}`);
-                detalhes[id] = { variantes: d.variantes || [], receitas: d.receitas || [] };
+                detalhes[id] = { variantes: d.variantes || [], receitas: d.receitas || [], modo_cores: d.modo_cores || null };
             } catch (e) {
-                detalhes[id] = { variantes: [], receitas: [] };
+                detalhes[id] = { variantes: [], receitas: [], modo_cores: null };
             }
         }
         return detalhes[id];
     }
 
     // ---------- Cor do produto pela receita (base nova) ----------
-    // Produto com receitas por cor: o item guarda a cor do produto (produto_variante_id)
+    // Produto já passado por Cores e contagem: o item guarda a cor do produto (produto_variante_id)
     // e, se o cliente quiser, uma troca pontual da cor de alguma peça (receita só deste item).
     const chaveReceita = linhas => linhas.map(l => `${l.peca_variante_id}x${l.quantidade}`).sort().join(',');
 
@@ -41,20 +41,24 @@ window.FormPedido = (() => {
         });
     }
 
+    // Cores do produto que o cliente pode escolher
+    const coresDoProduto = det => det.variantes.filter(v => Number(v.peca_id) === 0 && v.cor && v.ativo);
+
     function configReceita(det, itemSalvo) {
-        const corDe = id => {
-            const r = det.receitas.find(x => Number(x.produto_variante_id) === Number(id));
-            return r ? (r.cor || 'Sem cor definida') : '';
-        };
-        let varianteId = itemSalvo && itemSalvo.produto_variante_id
-            && det.receitas.some(r => Number(r.produto_variante_id) === Number(itemSalvo.produto_variante_id))
-            ? Number(itemSalvo.produto_variante_id) : null;
-        if (!varianteId && itemSalvo) {
+        const corDe = id => (det.variantes.find(v => Number(v.variante_id) === Number(id)) || {}).cor || '';
+        const travado = itemSalvo ? Number(itemSalvo.quantidade_produzida) > 0 : false;
+        const opcoes = coresDoProduto(det);
+        // Cor salva no item; a "Sem cor definida" conta como nenhuma
+        let varianteId = itemSalvo && corDe(itemSalvo.produto_variante_id) ? Number(itemSalvo.produto_variante_id) : null;
+        const salva = opcoes.some(v => Number(v.variante_id) === varianteId) ? null : det.variantes.find(v => Number(v.variante_id) === varianteId);
+        if (salva) opcoes.push(salva); // cor que saiu do cadastro continua no pedido antigo
+        if (!varianteId && itemSalvo && !travado) {
             const texto = App.normalizar(String(itemSalvo.cor_nome || itemSalvo.cor_variacao || '').split('|')[0]);
-            const r = det.receitas.find(x => x.cor && App.normalizar(x.cor) === texto);
-            if (r) varianteId = Number(r.produto_variante_id);
+            const v = opcoes.find(x => App.normalizar(x.cor) === texto);
+            if (v) varianteId = Number(v.variante_id);
         }
-        if (!varianteId) varianteId = Number(det.receitas[0].produto_variante_id);
+        // Só uma cor: já vem escolhida. Mais de uma: quem escolhe é o usuário.
+        if (!varianteId && opcoes.length === 1 && !(itemSalvo && itemSalvo.id)) varianteId = Number(opcoes[0].variante_id);
 
         const padrao = linhasDaCor(det, varianteId);
         let linhas = padrao.map(l => ({ ...l }));
@@ -65,12 +69,15 @@ window.FormPedido = (() => {
         return {
             tipo: 'receita',
             det,
+            opcoes,
+            obrigatoria: !(itemSalvo && itemSalvo.id), // item antigo sem cor pode ser salvo como está
+            textoSalvo: itemSalvo ? { cor: itemSalvo.cor_variacao || null, json: itemSalvo.variacoes_json || null } : null,
             varianteId,
             cor: corDe(varianteId),
             corDe,
             linhas,
             personalizada: chaveReceita(linhas) !== chaveReceita(padrao),
-            travado: itemSalvo ? Number(itemSalvo.quantidade_produzida) > 0 : false,
+            travado,
         };
     }
 
@@ -83,30 +90,37 @@ window.FormPedido = (() => {
         const cfg = div._configCores;
         const det = cfg.det;
         const nomePeca = id => ((p.pecas || []).find(x => Number(x.peca_id || x.id) === Number(id)) || {}).nome || 'Peça';
-        const opCor = det.receitas.map(r => `<option value="${r.produto_variante_id}" ${Number(r.produto_variante_id) === cfg.varianteId ? 'selected' : ''}>${App.esc(r.cor || 'Sem cor definida')}</option>`).join('');
+        const opCor = (cfg.varianteId ? '' : '<option value="" selected>— escolha a cor —</option>')
+            + cfg.opcoes.map(v => `<option value="${v.variante_id}" ${Number(v.variante_id) === cfg.varianteId ? 'selected' : ''}>${App.esc(v.cor)}</option>`).join('');
+        const tag = !cfg.varianteId ? '<span class="tag-status-cor tag-customizada">🎨 Escolha a cor</span>'
+            : !cfg.linhas.length ? ''
+            : cfg.personalizada ? '<span class="tag-status-cor tag-customizada">✨ Troca só neste pedido</span>'
+            : '<span class="tag-status-cor tag-padrao">⭐ Padrão da cor</span>';
         const linhasHtml = cfg.linhas.map((l, idx) => {
             const opcoes = det.variantes
                 .filter(v => Number(v.peca_id) === l.peca_id && (v.ativo || Number(v.variante_id) === l.peca_variante_id))
                 .map(v => `<option value="${v.variante_id}" ${Number(v.variante_id) === l.peca_variante_id ? 'selected' : ''}>${App.esc(v.cor || 'Sem cor definida')}</option>`).join('');
             return `<label class="linha-receita-item" style="display:flex;align-items:center;gap:6px;font-size:12.5px;">
                 <span style="min-width:0;flex:1;">🧩 ${App.esc(nomePeca(l.peca_id))} <b>${l.quantidade}×</b></span>
-                <select data-role="receita-linha" data-idx="${idx}" style="font-size:12.5px;padding:4px 8px;max-width:55%;" ${cfg.travado ? 'disabled' : ''}>${opcoes}</select>
+                <select data-role="receita-linha" data-idx="${idx}" style="font-size:12.5px;padding:4px 32px 4px 10px;max-width:55%;" ${cfg.travado ? 'disabled' : ''}>${opcoes}</select>
             </label>`;
         }).join('');
         box.innerHTML = `
             <div class="item-variacao-resumo-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <span class="tag-status-cor ${cfg.personalizada ? 'tag-customizada' : 'tag-padrao'}">${cfg.personalizada ? '✨ Troca só neste pedido' : '⭐ Padrão da cor'}</span>
-                    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;">Cor do produto
-                        <select data-role="cor-produto" style="font-size:12.5px;padding:4px 8px;" ${cfg.travado ? 'disabled' : ''}>${opCor}</select>
+                    ${tag}
+
+                    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;white-space:nowrap;">Cor do produto
+                        <select data-role="cor-produto" style="font-size:12.5px;padding:4px 32px 4px 10px;" ${cfg.travado ? 'disabled' : ''}>${opCor}</select>
                     </label>
                     ${cfg.personalizada && !cfg.travado ? '<button type="button" class="pequeno suave" data-role="restaurar-receita">Restaurar padrão</button>' : ''}
                 </div>
-                <div style="display:grid;gap:4px;">${linhasHtml}</div>
+                ${linhasHtml ? `<div style="display:grid;gap:4px;">${linhasHtml}</div>` : ''}
                 ${cfg.travado ? '<small style="color:var(--text-3);">Este item já tem unidades prontas: a cor só muda depois de devolver as unidades ao livre.</small>' : ''}
             </div>`;
         const sc = box.querySelector('[data-role="cor-produto"]');
         sc.addEventListener('change', () => {
+            if (!sc.value) return;
             cfg.varianteId = Number(sc.value);
             cfg.cor = cfg.corDe(cfg.varianteId);
             cfg.linhas = linhasDaCor(det, cfg.varianteId);
@@ -143,6 +157,7 @@ window.FormPedido = (() => {
             App.api('api/filamentos.php').catch(() => [])
         ]);
         carregado = true;
+        Object.keys(detalhes).forEach(k => delete detalhes[k]);
         preencherClientes();
     }
 
@@ -196,9 +211,9 @@ window.FormPedido = (() => {
         }
         const coresList = obterCoresDisponiveis();
 
-        // 0. Base nova: produto com receita por cor
+        // 0. Base nova: produto com cores de estoque (simples ou com receita por cor)
         const det = detalhes[p.id];
-        if (det && det.receitas.length) {
+        if (det && (det.modo_cores || det.receitas.length) && coresDoProduto(det).length) {
             div._configCores = configReceita(det, itemSalvo);
             return;
         }
@@ -530,10 +545,14 @@ window.FormPedido = (() => {
         const atualizar = async () => {
             const p = produtos.find(x => String(x.id) === sel.value);
             div.querySelector('[data-role="preco"]').textContent = p ? App.fmtMoeda.format(p.preco) : '—';
-            if (p && p.tipo === 'composto' && !(p.id in detalhes)) {
+            if (p && !(p.id in detalhes)) {
+                div._configCores = null;
+                div._carregandoCores = true;
+                renderizarBarraCoresItem(div, p);
                 await detalheProduto(p.id);
                 if (String(p.id) !== sel.value) return; // trocaram o produto enquanto carregava
             }
+            div._carregandoCores = false;
             inicializarCoresItem(div, p, item);
             renderizarBarraCoresItem(div, p);
             atualizarResumo();
@@ -562,6 +581,7 @@ window.FormPedido = (() => {
                 if (div._configCores) {
                     if (div._configCores.tipo === 'receita') {
                         copiaItem.produto_variante_id = div._configCores.varianteId;
+                        copiaItem.cor_nome = div._configCores.cor;
                         copiaItem.receita = div._configCores.linhas.map(l => ({ ...l }));
                     } else if (div._configCores.tipo === 'composto') {
                         copiaItem.variacoes_json = {
@@ -622,7 +642,10 @@ window.FormPedido = (() => {
             pesoGramas += w1 * q;
 
             const cfg = div._configCores;
-            if (cfg && cfg.tipo === 'receita') {
+            if (cfg && cfg.tipo === 'receita' && !cfg.linhas.length) {
+                const cor = cfg.cor || 'Cor a escolher';
+                if (w1 > 0) coresTotais[cor] = (coresTotais[cor] || 0) + w1 * q;
+            } else if (cfg && cfg.tipo === 'receita') {
                 cfg.linhas.forEach(l => {
                     const peca = (p.pecas || []).find(x => Number(x.peca_id || x.id) === l.peca_id);
                     const g = (Number(peca && peca.peso_gramas) || 0) * l.quantidade * q;
@@ -786,6 +809,13 @@ window.FormPedido = (() => {
             return erro(tipo === 'estoque' ? 'Informe até quando a produção deve ser concluída.' : 'Informe a data prometida de entrega.', $('pedEntrega'));
         }
 
+        if (linhas.some(d => d._carregandoCores)) return erro('As cores do produto ainda estão carregando. Tente de novo em um instante.');
+        const semCor = linhas.find(d => d._configCores && d._configCores.tipo === 'receita' && !d._configCores.varianteId && d._configCores.obrigatoria);
+        if (semCor) {
+            const sp = semCor.querySelector('[data-role="produto"]');
+            return erro(`Escolha a cor de ${sp.options[sp.selectedIndex].text}.`, semCor.querySelector('[data-role="cor-produto"]'));
+        }
+
         const itens = linhas.map(div => {
             const p = produtos.find(x => String(x.id) === div.querySelector('[data-role="produto"]').value);
             const item = {
@@ -796,11 +826,16 @@ window.FormPedido = (() => {
 
             const cfg = div._configCores;
             if (p && cfg) {
-                if (cfg.tipo === 'receita') {
+                if (cfg.tipo === 'receita' && !cfg.varianteId) {
+                    // Item antigo ainda sem cor: segue como estava
+                    item.cor_variacao = cfg.textoSalvo && cfg.textoSalvo.cor;
+                    item.variacoes_json = cfg.textoSalvo && cfg.textoSalvo.json;
+                } else if (cfg.tipo === 'receita') {
                     item.produto_variante_id = cfg.varianteId;
                     item.cor_variacao = cfg.cor || null;
                     item.variacoes_json = null;
-                    if (cfg.personalizada && !cfg.travado) item.receita = receitaParaEnviar(cfg);
+                    // [] = a receita da cor (desfaz uma troca salva antes)
+                    if (cfg.linhas.length && !cfg.travado) item.receita = cfg.personalizada ? receitaParaEnviar(cfg) : [];
                 } else if (cfg.tipo === 'composto' && cfg.pecas) {
                     item.cor_variacao = cfg.pecas.map(pc => `${pc.peca_nome}: ${pc.cor}`).join(' | ');
                     item.variacoes_json = {

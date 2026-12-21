@@ -133,6 +133,23 @@ function pesosSaoPartes(array $cores, float $pesoItem): bool {
     return abs(array_sum(array_map(fn($c) => (float) $c['peso_gramas'], $cores)) - $pesoItem) <= 0.05;
 }
 
+// Peso de uma unidade a partir dos pesos das cores. Cores que são opções não somam: cada
+// unidade é de uma cor só. Sem peso nas cores, vale o peso do cadastro ($atual).
+function pesoPelasCores(array $cores, ?string $modo, float $atual): float {
+    $pesos = array_filter(array_map(fn($c) => (float) ($c['peso_gramas'] ?? 0), $cores), fn($p) => $p > 0);
+    if (!$pesos) return $atual;
+    return $modo === 'variantes' ? max($pesos) : array_sum($pesos);
+}
+
+// Cores que entram no consumo de uma unidade: todas (juntas na peça) ou, quando são opções,
+// a primeira, com o peso da peça inteira se ela não tiver o seu.
+function coresDeUmaUnidade(array $cores, ?string $modo, float $pesoItem): array {
+    if ($modo !== 'variantes' || !$cores) return $cores;
+    $c = reset($cores);
+    if ((float) ($c['peso_gramas'] ?? 0) <= 0) $c['peso_gramas'] = $pesoItem;
+    return [$c];
+}
+
 // Cores do cadastro -> [nome da variante => composição].
 function variantesDesejadas(PDO $pdo, array $cores, float $pesoItem, string $modo, int $produtoId, int $pecaId): array {
     if (!$cores) return [];
@@ -172,6 +189,7 @@ function linhasDeReceita(PDO $pdo, array $rows): array {
             'quantidade' => (int) $r['quantidade'],
             'nome' => $v['nome'] ?? ('Variante ' . $r['peca_variante_id']),
             'cor' => $v['cor'] ?? '',
+            'ativo' => $v['ativo'] ?? 0,
         ];
     }
     usort($out, fn($a, $b) => [$a['peca_id'], $a['peca_variante_id']] <=> [$b['peca_id'], $b['peca_variante_id']]);
@@ -194,16 +212,86 @@ function receitaDoProduto(PDO $pdo, int $produtoVarianteId): array {
     $st = $pdo->prepare('SELECT COUNT(*) FROM produto_pecas WHERE produto_id = :p');
     $st->execute(['p' => $v['produto_id']]);
     if ((int) $st->fetchColumn() > 0) return [];
-    return [['peca_id' => 0, 'peca_variante_id' => $v['id'], 'quantidade' => 1, 'nome' => $v['nome'], 'cor' => $v['cor']]];
+    return [['peca_id' => 0, 'peca_variante_id' => $v['id'], 'quantidade' => 1, 'nome' => $v['nome'], 'cor' => $v['cor'], 'ativo' => $v['ativo']]];
 }
 
 function gravarReceita(PDO $pdo, int $produtoVarianteId, array $linhas): void {
-    $porVariante = validarReceita($pdo, $produtoVarianteId, $linhas);
+    trocarReceitaDaCor($pdo, $produtoVarianteId, validarReceita($pdo, $produtoVarianteId, $linhas));
+}
+
+// [peca_variante_id => quantidade], em ordem, para comparar receitas.
+function quantidadesDaReceita(array $linhas): array {
+    $q = array_column($linhas, 'quantidade', 'peca_variante_id');
+    ksort($q);
+    return $q;
+}
+
+// Grava a receita da cor e leva a mudança aos pedidos em andamento que seguiam a receita
+// antiga. Pedido com troca de cor própria fica como o cliente pediu.
+function trocarReceitaDaCor(PDO $pdo, int $produtoVarianteId, array $porVariante): void {
     emTransacao($pdo, function () use ($pdo, $produtoVarianteId, $porVariante) {
+        $antiga = quantidadesDaReceita(receitaDaCor($pdo, $produtoVarianteId));
+        ksort($porVariante);
+        if ($antiga == $porVariante) return;
         $pdo->prepare('DELETE FROM receita_itens WHERE produto_variante_id = :v')->execute(['v' => $produtoVarianteId]);
         $ins = $pdo->prepare('INSERT INTO receita_itens (produto_variante_id, peca_variante_id, quantidade) VALUES (:p, :v, :q)');
         foreach ($porVariante as $v => $q) $ins->execute(['p' => $produtoVarianteId, 'v' => $v, 'q' => $q]);
+        if (!$antiga) return;
+        $st = $pdo->prepare("SELECT pi.id FROM pedido_itens pi JOIN pedidos pe ON pe.id = pi.pedido_id
+            WHERE pi.produto_variante_id = :v AND pe.status NOT IN ('entregue', 'cancelado')");
+        $st->execute(['v' => $produtoVarianteId]);
+        $do = $pdo->prepare('SELECT peca_variante_id, quantidade FROM pedido_item_receita WHERE pedido_item_id = :i');
+        foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $itemId) {
+            $do->execute(['i' => $itemId]);
+            if (quantidadesDaReceita($do->fetchAll(PDO::FETCH_ASSOC)) == $antiga) copiarReceitaParaItem($pdo, (int) $itemId, $produtoVarianteId);
+        }
     });
+}
+
+// O que impede a receita de montar o produto de hoje (null = fecha com a ficha técnica).
+function problemaDaReceita(PDO $pdo, int $produtoId, array $linhas): ?string {
+    $soma = [];
+    foreach ($linhas as $l) {
+        if (!$l['ativo']) return "{$l['nome']} saiu do cadastro";
+        $soma[$l['peca_id']] = ($soma[$l['peca_id']] ?? 0) + $l['quantidade'];
+    }
+    $st = $pdo->prepare('SELECT id, nome, quantidade FROM produto_pecas WHERE produto_id = :p ORDER BY id');
+    $st->execute(['p' => $produtoId]);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $p) {
+        [$tem, $pede] = [$soma[(int) $p['id']] ?? 0, max(1, (int) $p['quantidade'])];
+        if ($tem !== $pede) return "{$p['nome']}: a receita soma $tem, a ficha pede $pede";
+    }
+    return null;
+}
+
+// Depois de mudar a ficha: onde só há uma resposta, a receita acompanha sozinha (a peça usa uma
+// cor só na receita, ou só existe em uma cor). O resto fica pendente em Cores e contagem.
+function ajustarReceitasAFicha(PDO $pdo, int $produtoId): void {
+    $pecas = $pdo->prepare('SELECT id, quantidade FROM produto_pecas WHERE produto_id = :p');
+    $pecas->execute(['p' => $produtoId]);
+    $pecas = $pecas->fetchAll(PDO::FETCH_KEY_PAIR);
+    $unica = [];
+    $st = $pdo->prepare("SELECT id FROM estoque_variantes WHERE peca_id = :pc AND cor <> '' AND ativo = 1");
+    foreach (array_keys($pecas) as $pecaId) {
+        $st->execute(['pc' => $pecaId]);
+        $ids = $st->fetchAll(PDO::FETCH_COLUMN);
+        if (count($ids) === 1) $unica[$pecaId] = (int) $ids[0];
+    }
+    $cores = $pdo->prepare("SELECT id FROM estoque_variantes WHERE produto_id = :p AND peca_id = 0 AND cor <> '' AND ativo = 1");
+    $cores->execute(['p' => $produtoId]);
+    foreach ($cores->fetchAll(PDO::FETCH_COLUMN) as $varianteId) {
+        $receita = receitaDaCor($pdo, (int) $varianteId);
+        if (!$receita) continue;
+        $nova = [];
+        foreach ($pecas as $pecaId => $quantidade) {
+            $daPeca = quantidadesDaReceita(array_filter($receita, fn($l) => $l['peca_id'] === (int) $pecaId));
+            $ativas = array_filter($receita, fn($l) => $l['peca_id'] === (int) $pecaId && $l['ativo']);
+            if (isset($unica[$pecaId])) $daPeca = [$unica[$pecaId] => max(1, (int) $quantidade)];
+            elseif (count($daPeca) === 1 && count($ativas) === 1) $daPeca = [array_key_first($daPeca) => max(1, (int) $quantidade)];
+            $nova += $daPeca;
+        }
+        trocarReceitaDaCor($pdo, (int) $varianteId, $nova);
+    }
 }
 
 // Receita própria de um item de pedido (troca pontual): mesma regra da receita do produto.

@@ -56,11 +56,17 @@ if ($usuario['admin']) {
 // Selo do menu: produtos que ainda faltam em "Cores e contagem" (some quando acaba)
 $selosMenu = [];
 try {
-    require_once __DIR__ . '/cores.php';
-    $faltamCores = count(array_filter(progressoDasCores(getDB()), fn($p) => $p['situacao'] !== 'pronto'));
+    // Guardado por 1 minuto para não refazer a conta em toda tela; na própria tela é sempre de agora
+    $selo = $_SESSION['selo_cores'] ?? null;
+    if ($paginaAtual === 'cores.php' || !$selo || time() - $selo[0] > 60) {
+        require_once __DIR__ . '/cores.php';
+        $selo = $_SESSION['selo_cores'] = [time(), count(array_filter(progressoDasCores(getDB()), fn($p) => $p['situacao'] !== 'pronto'))];
+    }
+    $faltamCores = $selo[1];
     if ($faltamCores > 0) $selosMenu['cores.php'] = $faltamCores;
 } catch (Throwable $e) {
     // Banco ainda sem a migração (migrate.php): o menu aparece sem o selo
+    error_log('Selo de Cores e contagem: ' . $e->getMessage());
 }
 
 // Iniciais para o avatar

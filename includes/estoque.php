@@ -271,7 +271,7 @@ function calcularConsumoProduto(PDO $pdo, int $produtoId, int $quantidade = 1, ?
 function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade = 1): array {
     $quantidade = max(1, $quantidade);
 
-    $stmtProd = $pdo->prepare("SELECT id, nome, tipo, peso_gramas, tempo_producao_segundos FROM produtos WHERE id = :id");
+    $stmtProd = $pdo->prepare("SELECT id, nome, tipo, peso_gramas, tempo_producao_segundos, modo_cores FROM produtos WHERE id = :id");
     $stmtProd->execute(['id' => $produtoId]);
     $prod = $stmtProd->fetch();
     if (!$prod) {
@@ -289,7 +289,7 @@ function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade =
     }
 
     $stmtPecas = $pdo->prepare("
-        SELECT id, nome, quantidade, peso_gramas, tempo_producao_segundos
+        SELECT id, nome, quantidade, peso_gramas, tempo_producao_segundos, modo_cores
         FROM produto_pecas
         WHERE produto_id = :id
         ORDER BY id ASC
@@ -301,6 +301,7 @@ function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade =
     $peso1un = 0.0;
     $coresConsumo1un = [];
     $pecasDetalhe = [];
+    $coresSaoOpcoes = false; // produto simples: o cliente escolhe uma das cores
 
     if ($pecas) {
         $pecaIds = array_column($pecas, 'id');
@@ -327,8 +328,9 @@ function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade =
             $cores = $coresPorPeca[$pid] ?? [];
             if ($cores) {
                 // Se tem cores cadastradas, distribui ou aplica o peso especificado
-                $qtdCores = count($cores);
-                foreach ($cores as $c) {
+                $coresDaUnidade = coresDeUmaUnidade($cores, $p['modo_cores'], $pesoPeca);
+                $qtdCores = count($coresDaUnidade);
+                foreach ($coresDaUnidade as $c) {
                     $corNome = trim((string) $c['cor']);
                     if ($corNome === '') $corNome = 'Padrão / Única';
                     // Se a cor tem peso_gramas especificado na variante, usa ele; senão usa da peça dividida ou integral
@@ -357,17 +359,23 @@ function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade =
         $prodCores = $stmtProdCores->fetchAll();
 
         if ($prodCores && count($prodCores) > 0) {
+            $coresSaoOpcoes = $prod['modo_cores'] === 'variantes' && count($prodCores) > 1;
             $tempo1un = 0;
             $peso1un = 0.0;
-            foreach ($prodCores as $pc) {
+            $coresDaUnidade = coresDeUmaUnidade($prodCores, $prod['modo_cores'], (float) $prod['peso_gramas']);
+            // Nenhuma cor com peso: o peso do produto, dividido entre elas
+            $semPeso = array_sum(array_map(fn($c) => (float) $c['peso_gramas'], $coresDaUnidade)) <= 0;
+            foreach ($coresDaUnidade as $pc) {
                 $cNome = trim((string) $pc['cor']) ?: 'Padrão / Única';
-                $pGramas = (float) $pc['peso_gramas'];
+                $pGramas = $semPeso ? (float) $prod['peso_gramas'] / count($coresDaUnidade) : (float) $pc['peso_gramas'];
                 $tSegs = (int) $pc['tempo_producao_segundos'];
                 $tempo1un += $tSegs;
                 $peso1un += $pGramas;
                 $kc = $cNome . "\u{0}" . trim((string) ($pc['material'] ?? ''));
                 $coresConsumo1un[$kc] = ($coresConsumo1un[$kc] ?? 0.0) + $pGramas;
             }
+            // Com o modo escolhido, o tempo é um só: o do produto (as cores não têm tempo próprio)
+            if ($prod['modo_cores'] !== null || $tempo1un <= 0) $tempo1un = (int) $prod['tempo_producao_segundos'];
         } else {
             $tempo1un = (int) $prod['tempo_producao_segundos'];
             $peso1un = (float) $prod['peso_gramas'];
@@ -402,6 +410,7 @@ function calcularConsumoProdutoGeral(PDO $pdo, int $produtoId, int $quantidade =
         'tempo_formatado_total' => formatarTempoHHMMSS($tempoTotal),
         'peso_gramas_total' => round($pesoTotal, 2),
         'cores' => $coresTotal,
+        'cores_sao_opcoes' => $coresSaoOpcoes,
         'pecas' => $pecasDetalhe,
     ];
 }

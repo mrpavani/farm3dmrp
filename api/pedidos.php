@@ -119,7 +119,8 @@ function resolverVariacaoItemPadrao(PDO $pdo, int $produtoId, ?string $corVariac
                 $variacoesJson = json_encode(['tipo' => 'composto', 'pecas' => $pecasJson], JSON_UNESCAPED_UNICODE);
             }
         }
-    } elseif (!empty($infoConsumo['cores'])) {
+    } elseif (!empty($infoConsumo['cores']) && empty($infoConsumo['cores_sao_opcoes'])) {
+        // Cores que são opções não têm padrão: quem escolhe é o usuário
         $coresValidas = array_filter($infoConsumo['cores'], function($c) {
             $cn = is_array($c) ? ($c['cor'] ?? '') : '';
             return !empty($cn) && $cn !== 'Padrão / Única' && $cn !== 'Padrão';
@@ -173,6 +174,15 @@ function varianteParaItem(PDO $pdo, int $produtoId, array $item, ?string $corVar
         if ($pedida) throw $e;
         return varianteDe($pdo, $produtoId, 0, '', true)['id'];
     }
+}
+
+// Editar sem escolher cor não muda a cor do item: texto vazio, igual ao salvo ou de várias cores
+// ("Rosa + Azul", "Peça: Azul | ...") mantém a que está. "Sem cor" ainda sem nada pronto tenta de novo.
+function mantemCorDoItem(array $atual, array $item, bool $semCor): bool {
+    if (!(int) $atual['produto_variante_id'] || !empty($item['produto_variante_id'])) return false;
+    if ($semCor && (int) $atual['quantidade_produzida'] === 0) return false;
+    $texto = trim((string) ($item['cor_variacao'] ?? ''));
+    return $texto === '' || $texto === trim((string) $atual['cor_variacao']) || preg_match('/ [+|] |: /u', $texto) === 1;
 }
 
 // Liga o item à variante e à receita: a receita própria do corpo (troca pontual),
@@ -342,7 +352,7 @@ if ($method === 'GET') {
 //   data_entrega_prometida: "2026-09-25",
 //   observacoes: "...",
 //   itens: [ {produto_id: 2, quantidade: 10, cor_variacao?, produto_variante_id?,
-//             receita?: [{peca_variante_id, quantidade}] }, ... ]
+//             receita?: [{peca_variante_id, quantidade}] }, ... ]   ([] = a receita da cor)
 // }
 // Regra do dono: criar pedido NUNCA reserva estoque. Quem reserva é o clique
 // em "Alocar estoque" (PATCH alocar_estoque_item / alocar_estoque_pedido).
@@ -464,9 +474,23 @@ if ($method === 'PUT') {
             if ($produzido > 0 && $mudouProduto) {
                 throw new Exception("O item \"{$atual['produto_nome']}\" já tem produção registrada; o produto não pode ser trocado.");
             }
-            $varianteNova = $mudouProduto ? null : varianteParaItem($pdo, $produtoId, $item, $corVariacao);
+            $varianteNova = null;
+            if (!$mudouProduto) {
+                $semCor = (varianteSalva($pdo, (int) $atual['produto_variante_id'])['cor'] ?? '') === '';
+                if (mantemCorDoItem($atual, $item, $semCor)) {
+                    $varianteNova = (int) $atual['produto_variante_id'];
+                    if (trim((string) ($item['cor_variacao'] ?? '')) === '') {
+                        [$corVariacao, $variacoesJson] = [$atual['cor_variacao'], $atual['variacoes_json']];
+                    }
+                } else {
+                    $varianteNova = varianteParaItem($pdo, $produtoId, $item, $corVariacao);
+                }
+                $item['produto_variante_id'] = $varianteNova;
+            }
             $mudouVariante = $mudouProduto || $varianteNova !== (int) $atual['produto_variante_id'];
             $temReceita = is_array($item['receita'] ?? null) && $item['receita'];
+            // receita: [] = "Restaurar padrão" (volta à receita da cor)
+            $restaura = ($item['receita'] ?? null) === [] && $produzido === 0;
             if ($produzido > 0 && ($mudouVariante || $temReceita)) {
                 throw new Exception("O item \"{$atual['produto_nome']}\" já tem unidades prontas: a cor só muda antes de produzir. Devolva as unidades ao livre primeiro.");
             }
@@ -483,7 +507,7 @@ if ($method === 'PUT') {
             } else {
                 $updStmt->execute($dados);
             }
-            if ($mudouVariante || $temReceita) {
+            if ($mudouVariante || $temReceita || $restaura) {
                 // Mantém o texto da cor da receita própria quando a cor não mudou
                 $revincular[$itemId] = [$produtoId, $item, $corVariacao];
             } elseif ($atual['cor_variacao'] !== null && $corVariacao !== $atual['cor_variacao']

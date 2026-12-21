@@ -81,6 +81,13 @@ function sincronizarVariantesDoProduto(PDO $pdo, int $produtoId): void {
     sincronizarVariantesDoProdutoSimples($pdo, $produtoId);
 }
 
+// [peca_id => modo_cores] das peças do produto.
+function modosDasPecas(PDO $pdo, int $produtoId): array {
+    $st = $pdo->prepare('SELECT id, modo_cores FROM produto_pecas WHERE produto_id = :p');
+    $st->execute(['p' => $produtoId]);
+    return $st->fetchAll(PDO::FETCH_KEY_PAIR);
+}
+
 // Cópia do total da peça na linha de cor (compatibilidade com as telas de hoje).
 function totalDaPeca(PDO $pdo, int $pecaId): int {
     $st = $pdo->prepare('SELECT COALESCE(estoque, 0) FROM produto_pecas WHERE id = :id');

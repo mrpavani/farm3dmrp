@@ -86,7 +86,7 @@ if ($method === 'GET') {
 
         // Verifica se o produto tem peças cadastradas na ficha técnica
         $stmtPecas = $pdo->prepare("
-            SELECT id, nome, quantidade, peso_gramas, tempo_producao_segundos, foto
+            SELECT id, nome, quantidade, peso_gramas, tempo_producao_segundos, foto, modo_cores
             FROM produto_pecas WHERE produto_id = :id ORDER BY id ASC
         ");
         $stmtPecas->execute(['id' => $_GET['id']]);
@@ -145,18 +145,14 @@ if ($method === 'GET') {
             $stmtCores = $pdo->prepare("SELECT id, cor, peso_gramas, tempo_producao_segundos FROM produto_cores WHERE produto_id = :id ORDER BY id ASC");
             $stmtCores->execute(['id' => $_GET['id']]);
             $coresProd = $stmtCores->fetchAll();
-            $somaPeso = 0.0;
-            $somaTempo = 0;
             foreach ($coresProd as &$cp) {
-                $somaPeso += (float)$cp['peso_gramas'];
-                $somaTempo += (int)$cp['tempo_producao_segundos'];
                 $cp['tempo_formatado'] = formatarTempoHHMMSS((int)$cp['tempo_producao_segundos']);
             }
             unset($cp);
             $produto['cores'] = $coresProd;
             $produto['tem_multicor'] = count($coresProd) > 0;
             if (count($coresProd) > 0) {
-                $produto['peso_gramas'] = round($somaPeso, 2);
+                $produto['peso_gramas'] = round(pesoPelasCores($coresProd, $produto['modo_cores'], (float) $produto['peso_gramas']), 2);
                 // Em produto multicor a peça é única: o tempo é único do produto e não a soma das cores
             }
         }
@@ -506,23 +502,20 @@ if ($method === 'PUT') {
     if ($pecasEntrada !== null) {
         // Usuário enviou lista de peças explicitamente
         $pecasValidas = [];
+        $modos = modosDasPecas($pdo, $id);
         foreach ($pecasEntrada as $item) {
-        $item = pecaEntradaPorUnidade($item);
+            $item = pecaEntradaPorUnidade($item);
             $pNome = trim($item['nome'] ?? '');
             if ($pNome === '') continue;
 
             $coresItem = is_array($item['cores'] ?? null) ? $item['cores'] : [];
             $coresItemValidas = [];
-            $somaCoresPeso = 0.0;
             foreach ($coresItem as $ci) {
                 $cNome = trim($ci['cor'] ?? '');
                 if ($cNome === '') continue;
                 $cPeso = (isset($ci['peso_gramas']) && $ci['peso_gramas'] !== '' && $ci['peso_gramas'] !== null)
                     ? max(0.0, (float)$ci['peso_gramas'])
                     : null;
-                if ($cPeso !== null && $cPeso > 0) {
-                    $somaCoresPeso += $cPeso;
-                }
                 $coresItemValidas[] = [
                     'cor_id' => (int)($ci['cor_id'] ?? ($ci['id'] ?? 0)),
                     'cor' => $cNome,
@@ -533,9 +526,8 @@ if ($method === 'PUT') {
                 ];
             }
 
-            $pPeso = count($coresItemValidas) > 0 && $somaCoresPeso > 0
-                ? round($somaCoresPeso, 3)
-                : max(0.0, (float)($item['peso_gramas'] ?? 0));
+            $modoPeca = $modos[(int)($item['peca_id'] ?? ($item['id'] ?? 0))] ?? null;
+            $pPeso = round(pesoPelasCores($coresItemValidas, $modoPeca, max(0.0, (float)($item['peso_gramas'] ?? 0))), 3);
             $pTempo = converterParaSegundos($item['tempo_producao_segundos'] ?? ($item['tempo'] ?? 0));
             $pQtd = max(1, (int)($item['quantidade'] ?? 1));
 
@@ -587,7 +579,7 @@ if ($method === 'PUT') {
         }
 
         if (!empty($coresValidas)) {
-            $d['peso_gramas'] = round(array_sum(array_column($coresValidas, 'peso_gramas')), 2);
+            $d['peso_gramas'] = round(pesoPelasCores($coresValidas, $atual['modo_cores'], (float)$d['peso_gramas']), 2);
             // $d['tempo_producao_segundos'] já foi capturado diretamente do campo de tempo do produto
         }
     }
@@ -718,9 +710,13 @@ if ($method === 'PUT') {
         // Se NÃO tem peças, sincroniza produto_cores
         if (!$temPecas) {
             // Renomeadas levam o saldo; removidas saem pelo livro
-            $antigas = $pdo->prepare('SELECT id, cor FROM produto_cores WHERE produto_id = :id');
+            $antigas = $pdo->prepare('SELECT id, cor, material FROM produto_cores WHERE produto_id = :id');
             $antigas->execute(['id' => $id]);
-            $corAntigaPorId = $antigas->fetchAll(PDO::FETCH_KEY_PAIR);
+            $antigas = $antigas->fetchAll();
+            $corAntigaPorId = array_column($antigas, 'cor', 'id');
+            $materialPorId = array_column($antigas, 'material', 'id');
+            $materialPorCor = [];
+            foreach ($antigas as $a) $materialPorCor[mb_strtolower(corDeEstoque($a['cor']))] = $a['material'];
             $novasNomes = array_map(fn($c) => mb_strtolower(corDeEstoque($c['cor'])), $coresValidas);
             foreach ($coresValidas as $cv) {
                 if ($cv['id'] && isset($corAntigaPorId[$cv['id']])) renomearCorDoItem($pdo, $id, 0, $corAntigaPorId[$cv['id']], $cv['cor']);
@@ -734,13 +730,14 @@ if ($method === 'PUT') {
             $pdo->prepare("DELETE FROM produto_cores WHERE produto_id = :id")->execute(['id' => $id]);
             if (!empty($coresValidas)) {
                 $stmtInsCor = $pdo->prepare("
-                    INSERT INTO produto_cores (produto_id, cor, peso_gramas, tempo_producao_segundos)
-                    VALUES (:produto_id, :cor, :peso_gramas, :tempo_producao_segundos)
+                    INSERT INTO produto_cores (produto_id, cor, material, peso_gramas, tempo_producao_segundos)
+                    VALUES (:produto_id, :cor, :material, :peso_gramas, :tempo_producao_segundos)
                 ");
                 foreach ($coresValidas as $cv) {
                     $stmtInsCor->execute([
                         'produto_id' => $id,
                         'cor' => $cv['cor'],
+                        'material' => $materialPorId[$cv['id']] ?? ($materialPorCor[mb_strtolower(corDeEstoque($cv['cor']))] ?? null),
                         'peso_gramas' => $cv['peso_gramas'],
                         'tempo_producao_segundos' => $cv['tempo_producao_segundos'],
                     ]);
@@ -749,6 +746,7 @@ if ($method === 'PUT') {
         }
 
         sincronizarVariantesDoProduto($pdo, $id);
+        ajustarReceitasAFicha($pdo, $id);
 
         // Recalcula custos e formação de preço com base no custo médio e na composição de peças/cores
         $infoCusto = calcularCustoFilamentoProduto($pdo, $id);

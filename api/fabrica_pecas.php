@@ -70,6 +70,7 @@ if ($method === 'POST') {
         $pdo->beginTransaction();
         try {
             $variante = variantePecaDaRota($pdo, $b);
+            travarVariantes($pdo, [$variante]);
             $v = varianteSalva($pdo, $variante);
             $pecaId = $v['peca_id'];
             $s = saldosDaVariante($pdo, $variante);
@@ -180,7 +181,7 @@ if ($method === 'POST') {
 
         $pdo->beginTransaction();
         try {
-            $c = $pdo->prepare('SELECT pc.peca_id, pc.cor, pp.produto_id FROM produto_pecas_cores pc JOIN produto_pecas pp ON pp.id = pc.peca_id WHERE pc.id = :id FOR UPDATE');
+            $c = $pdo->prepare('SELECT pc.peca_id, pc.cor, pp.produto_id, pp.peso_gramas, pp.modo_cores FROM produto_pecas_cores pc JOIN produto_pecas pp ON pp.id = pc.peca_id WHERE pc.id = :id FOR UPDATE');
             $c->execute(['id' => $corId]);
             $cor = $c->fetch();
             if (!$cor) throw new Exception('Cor não encontrada.');
@@ -189,14 +190,21 @@ if ($method === 'POST') {
 
             $v = corDeEstoque((string) $cor['cor']) !== '' ? varianteDe($pdo, (int) $cor['produto_id'], $pecaId, (string) $cor['cor']) : null;
             if ($v) retirarVariante($pdo, $v['id']);
+            $todas = $pdo->prepare('SELECT peso_gramas FROM produto_pecas_cores WHERE peca_id = :id');
+            $todas->execute(['id' => $pecaId]);
+            // A peça perde o peso da cor só quando as cores estão juntas nela (opções não somam)
+            $coresJuntas = $cor['modo_cores'] === 'composicao'
+                || ($cor['modo_cores'] === null && pesosSaoPartes($todas->fetchAll(PDO::FETCH_ASSOC), (float) $cor['peso_gramas']));
             $pdo->prepare("DELETE FROM produto_pecas_cores WHERE id = :id")->execute(['id' => $corId]);
 
             $stmtSoma = $pdo->prepare("SELECT SUM(peso_gramas) FROM produto_pecas_cores WHERE peca_id = :id AND peso_gramas > 0");
             $stmtSoma->execute(['id' => $pecaId]);
             $somaPeso = (float) $stmtSoma->fetchColumn();
-            if ($somaPeso > 0) {
+            if ($coresJuntas && $somaPeso > 0) {
                 $pdo->prepare("UPDATE produto_pecas SET peso_gramas = :p WHERE id = :id")->execute(['p' => $somaPeso, 'id' => $pecaId]);
             }
+            sincronizarVariantesDaPeca($pdo, $pecaId);
+            ajustarReceitasAFicha($pdo, (int) $cor['produto_id']);
 
             $pdo->commit();
             jsonResponse(['ok' => true, 'mensagem' => 'Cor removida com sucesso.']);

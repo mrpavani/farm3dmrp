@@ -12,7 +12,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
     $stmtPecas = $pdo->prepare("
         SELECT id AS peca_id, nome, quantidade AS por_unidade, estoque, foto,
-               peso_gramas, tempo_producao_segundos
+               peso_gramas, tempo_producao_segundos, modo_cores
         FROM produto_pecas WHERE produto_id = :pai_id ORDER BY id ASC
     ");
     $stmtPecas->execute(['pai_id' => $paiId]);
@@ -76,8 +76,9 @@ function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
         $tempoTotal1un += $tempoPeca * $porUnidade;
 
         if ($cores) {
-            $qtdCores = count($cores);
-            foreach ($cores as $c) {
+            $coresUn = coresDeUmaUnidade($cores, $p['modo_cores'], $pesoPeca);
+            $qtdCores = count($coresUn);
+            foreach ($coresUn as $c) {
                 $cNome = trim((string) $c['cor']) ?: 'qualquer cor';
                 $pCor = $c['peso_gramas'] !== null ? (float) $c['peso_gramas'] : ($pesoPeca > 0 ? ($pesoPeca / $qtdCores) : 0.0);
                 $coresConsumo1un[$cNome] = ($coresConsumo1un[$cNome] ?? 0.0) + ($pCor * $porUnidade);
@@ -121,7 +122,7 @@ function diagnosticoPecas(PDO $pdo, int $paiId, int $meta): array {
         $pesoFaltantePeca = (float) ($pesoPeca * $p['faltam_para_meta']);
         $pesoMetaFaltante += $pesoFaltantePeca;
 
-        $cores = $p['cores'] ?? [];
+        $cores = coresDeUmaUnidade($p['cores'] ?? [], $p['modo_cores'], $pesoPeca);
         if ($cores) {
             $qtdCores = count($cores);
             foreach ($cores as $c) {
@@ -185,7 +186,7 @@ if ($method === 'GET') {
         jsonError('Informe o id do produto.');
     }
 
-    $stmtProd = $pdo->prepare("SELECT id, nome, tipo, estoque, preco, peso_gramas, tempo_producao_segundos, ativo FROM produtos WHERE id = :id");
+    $stmtProd = $pdo->prepare("SELECT id, nome, tipo, estoque, preco, peso_gramas, tempo_producao_segundos, ativo, modo_cores FROM produtos WHERE id = :id");
     $stmtProd->execute(['id' => $paiId]);
     $produto = $stmtProd->fetch();
     if (!$produto) {
@@ -208,7 +209,7 @@ if ($method === 'GET') {
         $coresProd = $stmtC->fetchAll();
         if ($coresProd) {
             $coresRes = [];
-            foreach ($coresProd as $cp) {
+            foreach (coresDeUmaUnidade($coresProd, $produto['modo_cores'], $pPeso) as $cp) {
                 $coresRes[] = ['cor' => $cp['cor'], 'peso_gramas' => (float)$cp['peso_gramas']];
             }
             $diag['resumo_1un']['cores'] = $coresRes;
@@ -340,6 +341,7 @@ if ($method === 'POST') {
     // Normaliza o payload: cada peça, com sua lista de cores. Peça sem
     // nenhuma cor informada recebe uma variante padrão "qualquer cor".
     $pecasLimpas = [];
+    $modos = modosDasPecas($pdo, $paiId);
     foreach ($itens as $item) {
         $nome = trim($item['nome'] ?? '');
         if ($nome === '') continue;
@@ -372,6 +374,9 @@ if ($method === 'POST') {
         if (!$cores) {
             $cores[] = ['cor_id' => 0, 'cor' => null, 'estoque_inicial' => 0, 'peso_gramas' => null, 'tempo_producao_segundos' => null, 'foto' => null];
         }
+
+        // Cores que são opções não somam: a peça pesa o que pesa uma cor
+        if (($modos[(int) ($item['peca_id'] ?? 0)] ?? null) === 'variantes') $pesoPeca = pesoPelasCores($cores, 'variantes', $pesoPeca);
 
         $pecasLimpas[] = [
             'peca_id' => (int) ($item['peca_id'] ?? 0),
@@ -518,6 +523,7 @@ if ($method === 'POST') {
         ]);
 
         sincronizarVariantesDoProduto($pdo, $paiId);
+        ajustarReceitasAFicha($pdo, $paiId);
 
         // Sincroniza custo de filamento e preço do produto pai com base nas novas peças
         $infoCusto = calcularCustoFilamentoProduto($pdo, $paiId);

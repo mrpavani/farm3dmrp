@@ -8,6 +8,22 @@ let bomLinhasEditor = [];
 // Estado do modal de cadastro/edição de produto
 let modalProdCores = [];
 let modalProdPecas = [];
+let modalProdModo = null; // modo de cores do produto simples ('variantes' = o cliente escolhe uma)
+
+// Cores que são opções não somam: cada unidade é de uma cor só (vale o maior peso).
+function pesoDasCores(cores, modo) {
+    const pesos = (cores || []).map(c => parseFloat(c.peso_gramas) || 0);
+    return modo === 'variantes' ? Math.max(0, ...pesos) : pesos.reduce((s, p) => s + p, 0);
+}
+// Cores que entram no consumo de uma unidade
+function coresDeUmaUnidade(cores, modo) {
+    return modo === 'variantes' ? (cores || []).filter(c => parseFloat(c.peso_gramas) > 0).slice(0, 1) : (cores || []);
+}
+function acertarPesoDaPeca(pec) {
+    const peso = pesoDasCores(pec.cores, pec.modo_cores);
+    if (peso > 0) pec.peso_gramas = Math.round(peso * 100) / 100;
+    else if (pec.modo_cores !== 'variantes') pec.peso_gramas = pec.cores.some(c => c.peso_gramas !== '') ? 0 : '';
+}
 
 const $ = id => document.getElementById(id);
 const esc = App.esc;
@@ -141,7 +157,7 @@ function calcularCustoEstimadoFilamento(tipo, pesoTotal) {
         modalProdPecas.forEach(pec => {
             const q = Math.max(1, parseInt(pec.quantidade) || 1);
             if (pec.cores && pec.cores.length > 0) {
-                pec.cores.forEach(c => {
+                coresDeUmaUnidade(pec.cores, pec.modo_cores).forEach(c => {
                     const cPeso = parseFloat(c.peso_gramas) || 0;
                     if (cPeso > 0) {
                         temCoresDetalhadas = true;
@@ -158,7 +174,7 @@ function calcularCustoEstimadoFilamento(tipo, pesoTotal) {
             }
         });
     } else if (tipo === 'simples' && $('checkProdMulticor') && $('checkProdMulticor').checked && modalProdCores && modalProdCores.length > 0) {
-        modalProdCores.forEach(c => {
+        coresDeUmaUnidade(modalProdCores, modalProdModo).forEach(c => {
             const cPeso = parseFloat(c.peso_gramas) || 0;
             if (cPeso > 0) {
                 temCoresDetalhadas = true;
@@ -515,14 +531,12 @@ function atualizarModoModalProduto() {
             totalPecasQtd += q;
             // Se a peça tem cores com peso, atualiza peso da peça
             if (pec.cores && pec.cores.length > 0) {
-                let somaCores = 0;
-                pec.cores.forEach(c => {
+                coresDeUmaUnidade(pec.cores, pec.modo_cores).forEach(c => {
                     const cPeso = parseFloat(c.peso_gramas) || 0;
-                    somaCores += cPeso;
                     const cNome = (c.cor || '').trim() || 'Padrão';
                     resumoCoresGerais[cNome] = (resumoCoresGerais[cNome] || 0) + cPeso;
                 });
-                pec.peso_gramas = somaCores > 0 ? (Math.round(somaCores * 100) / 100) : (pec.cores.some(c => c.peso_gramas !== '') ? 0 : '');
+                acertarPesoDaPeca(pec);
             } else if (parseFloat(pec.peso_gramas) > 0) {
                 resumoCoresGerais['Monocor'] = (resumoCoresGerais['Monocor'] || 0) + parseFloat(pec.peso_gramas);
             }
@@ -557,8 +571,8 @@ function atualizarModoModalProduto() {
             // PRODUTO MULTICOR:
             // Filamento total somado automaticamente pelas cores cadastradas
             if (inputPeso) { inputPeso.readOnly = true; inputPeso.classList.add('input-bloqueado-soma'); }
-            if (tagPeso) { tagPeso.textContent = '🔒 Soma das cores'; tagPeso.style.display = 'inline-block'; }
-            if (dicaPeso) { dicaPeso.textContent = 'Filamento calculado automaticamente pela soma das cores.'; dicaPeso.style.display = 'block'; }
+            if (tagPeso) { tagPeso.textContent = modalProdModo === 'variantes' ? '🔒 Peso de uma cor' : '🔒 Soma das cores'; tagPeso.style.display = 'inline-block'; }
+            if (dicaPeso) { dicaPeso.textContent = modalProdModo === 'variantes' ? 'As cores são opções: cada unidade gasta o peso de uma cor só.' : 'Filamento calculado automaticamente pela soma das cores.'; dicaPeso.style.display = 'block'; }
 
             // Tempo de impressão: A PEÇA É ÚNICA, O TEMPO É ÚNICO!
             // Não bloqueia o tempo: o usuário digita o tempo único de impressão da peça
@@ -567,10 +581,7 @@ function atualizarModoModalProduto() {
             if (dicaTempo) dicaTempo.style.display = 'none';
 
             // Recalcula soma do peso das cores para 1 produto
-            let somaPeso = 0;
-            modalProdCores.forEach(c => {
-                somaPeso += (parseFloat(c.peso_gramas) || 0);
-            });
+            const somaPeso = pesoDasCores(modalProdCores, modalProdModo);
 
             if (inputPeso) inputPeso.value = somaPeso > 0 ? (Math.round(somaPeso * 10) / 10).toFixed(1) : (modalProdCores.length ? '0.0' : inputPeso.value);
 
@@ -775,11 +786,7 @@ function atualizarCorPecaModal(pecaIdx, corIdx, campo, valor) {
         c.peso_gramas = valor === '' ? '' : Math.max(0, parseFloat(valor) || 0);
     }
 
-    let somaCores = 0;
-    pec.cores.forEach(corItem => {
-        somaCores += (parseFloat(corItem.peso_gramas) || 0);
-    });
-    pec.peso_gramas = somaCores > 0 ? (Math.round(somaCores * 100) / 100) : (pec.cores.some(ci => ci.peso_gramas !== '') ? 0 : '');
+    acertarPesoDaPeca(pec);
 
     const bloco = $('listaPecasModalProd')?.querySelectorAll('.bloco-peca-modal-prod')[pecaIdx];
     if (bloco) {
@@ -987,6 +994,7 @@ async function abrirModal(p = null) {
 
     modalProdCores = [];
     modalProdPecas = [];
+    modalProdModo = null;
 
     // Se for produto composto, cria 2 linhas de peças por padrão para facilidade do usuário
     if (!p && $('prodTipo').value === 'composto') {
@@ -1025,6 +1033,7 @@ async function abrirModal(p = null) {
                 if (detalhe.tem_pecas && detalhe.pecas && detalhe.pecas.length > 0) {
                     modalProdPecas = detalhe.pecas.map(pec => ({
                         peca_id: pec.id,
+                        modo_cores: pec.modo_cores || null,
                         nome: pec.nome,
                         quantidade: pec.quantidade,
                         // A tela trabalha com o CONJUNTO da receita (banco guarda por unidade)
@@ -1052,6 +1061,7 @@ async function abrirModal(p = null) {
                         tempo_producao_segundos: Number(c.tempo_producao_segundos) || 0,
                         tempo_formatado: c.tempo_formatado || formatarSegundosHHMMSS(c.tempo_producao_segundos)
                     }));
+                    modalProdModo = detalhe.modo_cores || null;
                     modalProdPecas = [];
                     if ($('checkProdMulticor')) $('checkProdMulticor').checked = true;
                 } else {
@@ -1137,7 +1147,7 @@ async function salvar(ev) {
 
                 let pesoPeca = parseFloat(p.peso_gramas) || 0;
                 if (coresValidas.length > 0) {
-                    const somaCores = coresValidas.reduce((acc, c) => acc + (c.peso_conjunto_gramas || 0), 0);
+                    const somaCores = pesoDasCores(coresValidas.map(c => ({ peso_gramas: c.peso_conjunto_gramas })), p.modo_cores);
                     if (somaCores > 0) pesoPeca = Math.round(somaCores * 100) / 100;
                 }
 
@@ -1281,6 +1291,7 @@ async function abrirFicha(id) {
             quantidade: p.por_unidade,
             estoque: Number(p.estoque_atual || p.estoque) || 0,
             // A tela trabalha com o CONJUNTO da receita (banco guarda por unidade)
+            modo_cores: p.modo_cores || null,
             tempo_producao_segundos: Number(p.tempo_conjunto_segundos ?? (Number(p.tempo_producao_segundos) || 0) * (Number(p.por_unidade) || 1)) || 0,
             tempo_formatado: formatarSegundosHHMMSS(Number(p.tempo_conjunto_segundos ?? (Number(p.tempo_producao_segundos) || 0) * (Number(p.por_unidade) || 1)) || 0),
             peso_gramas: Number(p.peso_conjunto_gramas ?? (Number(p.peso_gramas) || 0) * (Number(p.por_unidade) || 1)) || 0,
@@ -1796,7 +1807,7 @@ function atualizarCorBOM(idx, cidx, campo, valor) {
     if (!cor) return;
     if (campo === 'peso') {
         cor.peso_gramas = (valor === '' || valor === null) ? null : Math.max(0, parseFloat(valor) || 0);
-        const somaCores = linha.cores.reduce((acc, c) => acc + (parseFloat(c.peso_gramas) || 0), 0);
+        const somaCores = pesoDasCores(linha.cores, linha.modo_cores);
         if (somaCores > 0) {
             linha.peso_gramas = parseFloat(somaCores.toFixed(2));
             const bloco = $('listaEditorBOM')?.querySelectorAll('.bloco-peca-editor')[idx];

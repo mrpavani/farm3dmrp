@@ -15,6 +15,8 @@ function getDB(): PDO {
             ]);
             // NOW(), CURDATE() e os DEFAULT CURRENT_TIMESTAMP no mesmo horário do PHP
             $pdo->exec("SET time_zone = '" . DB_FUSO . "'");
+            // Quem espera uma trava de estoque precisa ler o saldo de agora, não o do começo da transação
+            $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
         } catch (PDOException $e) {
             // O erro técnico vai só para o log do servidor (pode conter usuário/host do banco).
             error_log('farm3d: falha ao conectar no banco: ' . $e->getMessage());

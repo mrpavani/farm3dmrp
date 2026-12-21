@@ -153,6 +153,37 @@ function saldo(PDO $pdo, int $varianteId, string $local, string $ref = ''): int 
     return (int) $st->fetchColumn();
 }
 
+// Saldo de agora, travado até o fim da transação (mesmo que ela já tenha lido o banco antes).
+function saldoTravado(PDO $pdo, int $varianteId, string $local, string $ref = ''): int {
+    $st = $pdo->prepare('SELECT quantidade FROM estoque_saldos WHERE variante_id = :v AND `local` = :l AND referencia = :r FOR UPDATE');
+    $st->execute(['v' => $varianteId, 'l' => $local, 'r' => $ref]);
+    return (int) $st->fetchColumn();
+}
+
+// Trava as variantes para mexer no saldo. A ordem é sempre a mesma (produtos, peças, variantes,
+// cada grupo por id): quem mexe em outra cor do mesmo item espera, e os totais fecham.
+// Devolve ["produto:peca" => [produto_id, peca_id]].
+function travarVariantes(PDO $pdo, array $ids): array {
+    $ids = array_values(array_unique(array_map('intval', $ids)));
+    sort($ids);
+    $le = $pdo->prepare('SELECT produto_id, peca_id FROM estoque_variantes WHERE id = :id');
+    $itens = $produtos = $pecas = [];
+    foreach ($ids as $id) {
+        $le->execute(['id' => $id]);
+        $v = $le->fetch(PDO::FETCH_ASSOC);
+        if (!$v) throw new Exception("Variante de estoque $id não encontrada.");
+        [$p, $pc] = [(int) $v['produto_id'], (int) $v['peca_id']];
+        $itens["$p:$pc"] = [$p, $pc];
+        if ($pc > 0) $pecas[$pc] = $pc; else $produtos[$p] = $p;
+    }
+    foreach (['produtos' => $produtos, 'produto_pecas' => $pecas, 'estoque_variantes' => $ids] as $tabela => $lista) {
+        sort($lista);
+        $trava = $pdo->prepare("SELECT id FROM `$tabela` WHERE id = :id FOR UPDATE");
+        foreach ($lista as $id) { $trava->execute(['id' => $id]); $trava->fetchAll(); }
+    }
+    return $itens;
+}
+
 function saldosDaVariante(PDO $pdo, int $varianteId): array {
     $out = ['livre' => 0, 'reservado_pedido' => [], 'reservado_mes' => [], 'feira' => []];
     $st = $pdo->prepare('SELECT `local`, referencia, quantidade FROM estoque_saldos WHERE variante_id = :v AND quantidade <> 0 ORDER BY `local`, referencia');
@@ -171,7 +202,7 @@ function saldosDaVariante(PDO $pdo, int $varianteId): array {
 function sincronizarTotais(PDO $pdo, int $produtoId, int $pecaId): void {
     if ($pecaId > 0) {
         $st = $pdo->prepare('SELECT COALESCE(SUM(s.quantidade), 0) FROM estoque_saldos s
-            JOIN estoque_variantes v ON v.id = s.variante_id WHERE v.peca_id = :pc');
+            JOIN estoque_variantes v ON v.id = s.variante_id WHERE v.peca_id = :pc FOR UPDATE');
         $st->execute(['pc' => $pecaId]);
         $total = (int) $st->fetchColumn();
         $pdo->prepare('UPDATE produto_pecas SET estoque = :t WHERE id = :id')->execute(['t' => $total, 'id' => $pecaId]);
@@ -180,7 +211,7 @@ function sincronizarTotais(PDO $pdo, int $produtoId, int $pecaId): void {
     }
     $st = $pdo->prepare("SELECT COALESCE(SUM(s.quantidade), 0) FROM estoque_saldos s
         JOIN estoque_variantes v ON v.id = s.variante_id
-        WHERE v.produto_id = :p AND v.peca_id = 0 AND s.`local` IN ('livre', 'reservado_mes')");
+        WHERE v.produto_id = :p AND v.peca_id = 0 AND s.`local` IN ('livre', 'reservado_mes') FOR UPDATE");
     $st->execute(['p' => $produtoId]);
     $pdo->prepare('UPDATE produtos SET estoque = :t WHERE id = :id')->execute(['t' => (int) $st->fetchColumn(), 'id' => $produtoId]);
 }
@@ -221,18 +252,8 @@ function moverVarios(PDO $pdo, array $movimentos): array {
     if (!$limpos) return [];
 
     return emTransacao($pdo, function () use ($pdo, $limpos) {
-        $ids = array_values(array_unique(array_column($limpos, 'variante_id')));
-        sort($ids);
-        $trava = $pdo->prepare('SELECT id, produto_id, peca_id FROM estoque_variantes WHERE id = :id FOR UPDATE');
-        $itens = [];
-        foreach ($ids as $id) {
-            $trava->execute(['id' => $id]);
-            $v = $trava->fetch(PDO::FETCH_ASSOC);
-            if (!$v) throw new Exception("Variante de estoque $id não encontrada.");
-            $itens[(int) $v['produto_id'] . ':' . (int) $v['peca_id']] = [(int) $v['produto_id'], (int) $v['peca_id']];
-        }
-
-        $tira = $pdo->prepare('UPDATE estoque_saldos SET quantidade = quantidade - :q WHERE variante_id = :v AND `local` = :l AND referencia = :r');
+        $itens = travarVariantes($pdo, array_column($limpos, 'variante_id'));
+        $tira = $pdo->prepare('UPDATE estoque_saldos SET quantidade = quantidade - :q WHERE variante_id = :v AND `local` = :l AND referencia = :r AND quantidade >= :q2');
         $poe = $pdo->prepare('INSERT INTO estoque_saldos (variante_id, `local`, referencia, quantidade) VALUES (:v, :l, :r, :q)
             ON DUPLICATE KEY UPDATE quantidade = quantidade + VALUES(quantidade)');
         $livro = $pdo->prepare('INSERT INTO estoque_livro
@@ -242,12 +263,13 @@ function moverVarios(PDO $pdo, array $movimentos): array {
         foreach ($limpos as $m) {
             $v = $m['variante_id'];
             if ($m['de'] !== null) {
-                $tem = saldo($pdo, $v, $m['de'][0], $m['de'][1]);
+                $tem = saldoTravado($pdo, $v, $m['de'][0], $m['de'][1]);
                 if ($tem < $m['qtd']) {
                     $nome = varianteSalva($pdo, $v)['nome'] ?? "Variante $v";
                     throw new Exception("$nome: há $tem, precisa de {$m['qtd']}");
                 }
-                $tira->execute(['q' => $m['qtd'], 'v' => $v, 'l' => $m['de'][0], 'r' => $m['de'][1]]);
+                $tira->execute(['q' => $m['qtd'], 'q2' => $m['qtd'], 'v' => $v, 'l' => $m['de'][0], 'r' => $m['de'][1]]);
+                if ($tira->rowCount() !== 1) throw new Exception('O estoque mudou enquanto você salvava. Tente de novo.');
             }
             if ($m['para'] !== null) {
                 $poe->execute(['v' => $v, 'l' => $m['para'][0], 'r' => $m['para'][1], 'q' => $m['qtd']]);
