@@ -13,6 +13,8 @@ function getDB(): PDO {
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
+            // NOW(), CURDATE() e os DEFAULT CURRENT_TIMESTAMP no mesmo horário do PHP
+            $pdo->exec("SET time_zone = '" . DB_FUSO . "'");
         } catch (PDOException $e) {
             // O erro técnico vai só para o log do servidor (pode conter usuário/host do banco).
             error_log('farm3d: falha ao conectar no banco: ' . $e->getMessage());

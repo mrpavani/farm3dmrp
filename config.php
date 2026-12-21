@@ -17,3 +17,8 @@ if (!is_file($arquivoLocal)) {
 require $arquivoLocal;
 
 if (!defined('DB_CHARSET')) define('DB_CHARSET', 'utf8mb4');
+
+// Horário de Brasília (sem horário de verão desde 2019). Sem isso, num servidor em UTC,
+// o que é registrado depois das 21h sai com a data do dia seguinte.
+date_default_timezone_set('America/Sao_Paulo');
+if (!defined('DB_FUSO')) define('DB_FUSO', '-03:00');
