@@ -1,124 +1,56 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/estoque.php';
+require_once __DIR__ . '/../includes/fabrica.php';
 $usuario = exigirLoginApi();
 $pdo = getDB();
 $method = $_SERVER['REQUEST_METHOD'];
 
-// Busca uma peça com seus dados e cores associadas
-function buscarPecaCompleta(PDO $pdo, int $pecaId): ?array {
-    $stmt = $pdo->prepare("
-        SELECT pp.id AS peca_id, pp.produto_id, pp.nome AS peca_nome, pp.quantidade AS peca_qtd,
-               pp.estoque AS peca_estoque, pp.peso_gramas AS peca_peso,
-               pp.tempo_producao_segundos AS peca_tempo, pp.foto AS peca_foto,
-               prod.nome AS produto_nome
-        FROM produto_pecas pp
-        JOIN produtos prod ON prod.id = pp.produto_id
-        WHERE pp.id = :id FOR UPDATE
-    ");
-    $stmt->execute(['id' => $pecaId]);
-    $p = $stmt->fetch();
-    if (!$p) return null;
 
-    $stmtCores = $pdo->prepare("
-        SELECT id AS cor_id, peca_id, cor, material, estoque, foto, peso_gramas, tempo_producao_segundos
-        FROM produto_pecas_cores
-        WHERE peca_id = :peca_id ORDER BY id ASC
-    ");
-    $stmtCores->execute(['peca_id' => $pecaId]);
-    $p['cores'] = $stmtCores->fetchAll();
-    return $p;
-}
-
-// Busca uma variante de cor com os dados da peça pai (fallback de compatibilidade)
-function buscarCor(PDO $pdo, int $corId): ?array {
-    $stmt = $pdo->prepare("
-        SELECT pc.id AS cor_id, pc.cor, pc.estoque, pc.peso_gramas AS cor_peso, pc.peca_id,
-               pp.nome AS peca_nome, pp.produto_id, pp.peso_gramas AS peca_peso, pp.quantidade AS peca_qtd,
-               pp.estoque AS peca_estoque
-        FROM produto_pecas_cores pc
-        JOIN produto_pecas pp ON pp.id = pc.peca_id
-        WHERE pc.id = :id FOR UPDATE
-    ");
-    $stmt->execute(['id' => $corId]);
-    $r = $stmt->fetch();
-    return $r ?: null;
-}
-
-// Variante da peça para as rotas da Fábrica: a da cor escolhida (cor_id); sem cor,
-// a única cor da peça; senão "Sem cor definida".
-function varianteDaPecaParaRota(PDO $pdo, int $pecaId, int $corId): int {
-    $st = $pdo->prepare('SELECT produto_id FROM produto_pecas WHERE id = :id');
-    $st->execute(['id' => $pecaId]);
-    $produtoId = (int) $st->fetchColumn();
-    if ($corId > 0) {
-        $c = $pdo->prepare('SELECT cor FROM produto_pecas_cores WHERE id = :id AND peca_id = :p');
-        $c->execute(['id' => $corId, 'p' => $pecaId]);
-        $cor = corDeEstoque((string) $c->fetchColumn());
-        if ($cor !== '') {
-            $v = varianteDe($pdo, $produtoId, $pecaId, $cor);
-            if ($v && $v['ativo']) return $v['id'];
-        }
-    }
-    $ativas = $pdo->prepare("SELECT id FROM estoque_variantes WHERE peca_id = :p AND cor <> '' AND ativo = 1");
-    $ativas->execute(['p' => $pecaId]);
-    $ids = $ativas->fetchAll(PDO::FETCH_COLUMN);
-    if (count($ids) === 1) return (int) $ids[0];
-    return varianteDe($pdo, $produtoId, $pecaId, '', true)['id'];
-}
 
 // ------------------------------------------------------------
-// POST — ações da bancada da fábrica.
-// O saldo de estoque pertence à PEÇA (produto_pecas.estoque).
-// Se a peça tiver mais de uma cor, consome filamento de todas as cores proporcionalmente.
+// POST — ações da bancada da fábrica (onda 1: tudo pelo livro do estoque).
+// Cada peça tem saldo por cor (variante). A tela informa a cor por variante_id;
+// cor_id (cor do cadastro) e peca_id continuam valendo para as telas de hoje.
+// Imprimir e produzir sem item escolhido vai sempre ao LIVRE.
 // ------------------------------------------------------------
 if ($method === 'POST') {
     $acao = $_GET['acao'] ?? '';
+    $uid = (int) $usuario['id'];
 
-    // 1. Imprimiu peça: soma ao saldo da peça e baixa filamento de cada cor.
+    // 1. Imprimiu peça: entra no livre da variante e baixa o filamento da cor.
     if ($acao === 'registrar_producao_peca') {
         $b = readJsonBody();
-        $pecaId = (int) ($b['peca_id'] ?? 0);
-        $corId = (int) ($b['cor_id'] ?? 0);
         $qtd = (int) ($b['quantidade'] ?? 0);
-
-        if ((!$pecaId && !$corId) || $qtd <= 0) {
+        if ((empty($b['peca_id']) && empty($b['cor_id']) && empty($b['variante_id'])) || $qtd <= 0) {
             jsonError('Informe a peça e a quantidade produzida (mínimo 1).');
         }
 
         $pdo->beginTransaction();
         try {
-            if (!$pecaId && $corId > 0) {
-                $c = buscarCor($pdo, $corId);
-                if ($c) $pecaId = (int) $c['peca_id'];
-            }
-
-            $peca = buscarPecaCompleta($pdo, $pecaId);
-            if (!$peca) throw new Exception('Peça não encontrada.');
-
-            // Onda 1: a impressão entra no livre da variante (peça + cor) e baixa o filamento pela composição.
-            $variante = varianteDaPecaParaRota($pdo, $pecaId, $corId);
-            $imp = registrarImpressaoPeca($pdo, $variante, $qtd, $usuario['id'], 'fabrica');
-            $baixa = ['baixas' => $imp['filamento_baixas'], 'aviso' => $imp['filamento_aviso'], 'custo_total' => 0.0];
-            $novoSaldo = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . (int) $pecaId)->fetchColumn();
-            $totalBaixado = array_sum(array_column($baixa['baixas'], 'gramas'));
-
-            $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
+            $variante = variantePecaDaRota($pdo, $b);
+            $v = varianteSalva($pdo, $variante);
+            $pecaId = $v['peca_id'];
+            $imp = registrarImpressaoPeca($pdo, $variante, $qtd, $uid, 'fabrica');
+            $baixa = ['baixas' => $imp['filamento_baixas'], 'aviso' => $imp['filamento_aviso']];
+            $novoSaldo = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . $pecaId)->fetchColumn();
+            $capacidade = capacidadeMontagem($pdo, $v['produto_id']);
             $pdo->commit();
-
-            $msg = sprintf('+%d de "%s". Saldo: %d.', $qtd, $peca['peca_nome'], $novoSaldo) . mensagemBaixas($baixa);
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => $msg,
+                'mensagem' => sprintf('+%d de "%s". Livre desta cor: %d.', $qtd, $v['nome'], saldo($pdo, $variante, 'livre')) . mensagemBaixas($baixa),
                 'peca_id' => $pecaId,
+                'variante_id' => $variante,
                 'novo_estoque' => $novoSaldo,
-                'produto_id' => (int) $peca['produto_id'],
+                'livre_variante' => saldo($pdo, $variante, 'livre'),
+                'produto_id' => $v['produto_id'],
                 'montavel' => $capacidade['capacidade'],
                 'gargalos' => $capacidade['gargalos'],
-                'filamento_baixado_gramas' => round($totalBaixado, 2),
+                'filamento_baixado_gramas' => round(array_sum(array_column($baixa['baixas'], 'gramas')), 2),
                 'filamento_baixas' => $baixa['baixas'],
                 'filamento_aviso' => $baixa['aviso'],
+                'esperando' => $imp['esperando'],
             ]);
         } catch (Exception $e) {
             $pdo->rollBack();
@@ -126,55 +58,43 @@ if ($method === 'POST') {
         }
     }
 
-    // 2. Correção manual do saldo de uma peça (contagem física).
+    // 2. Correção manual do saldo (contagem física). Mexe só no livre da variante.
+    //    estoque = novo total da cor (livre + reservado); delta = variação.
     if ($acao === 'ajustar_saldo_peca') {
         $b = readJsonBody();
-        $pecaId = (int) ($b['peca_id'] ?? 0);
-        $corId = (int) ($b['cor_id'] ?? 0);
-
-        if (!$pecaId && $corId > 0) {
-            $c = buscarCor($pdo, $corId);
-            if ($c) $pecaId = (int) $c['peca_id'];
-        }
-
-        if (!$pecaId) jsonError('Informe a peça.');
+        if (empty($b['peca_id']) && empty($b['cor_id']) && empty($b['variante_id'])) jsonError('Informe a peça.');
         if (!isset($b['estoque']) && !isset($b['delta'])) {
             jsonError('Informe o novo saldo (estoque) ou a variação (delta).');
         }
 
         $pdo->beginTransaction();
         try {
-            $peca = buscarPecaCompleta($pdo, $pecaId);
-            if (!$peca) throw new Exception('Peça não encontrada.');
-
-            $saldoAntes = (int) $peca['peca_estoque'];
-            $novoSaldo = isset($b['delta'])
-                ? max(0, $saldoAntes + (int) $b['delta'])
-                : max(0, (int) $b['estoque']);
-
-            // Onda 1: o ajuste vai pelo livro, no livre da variante; reservas não mudam.
-            $motivo = trim($b['motivo'] ?? '');
-            $variante = varianteDaPecaParaRota($pdo, $pecaId, $corId);
-            $livreAntes = saldo($pdo, $variante, 'livre');
-            $novoLivre = $livreAntes + ($novoSaldo - $saldoAntes);
-            if ($novoLivre < 0) throw new Exception('Parte deste saldo está reservada para pedidos: o novo saldo não pode ficar abaixo do reservado.');
-            $obs = $motivo !== ''
-                ? "Inventário da peça \"{$peca['peca_nome']}\" ({$saldoAntes} → {$novoSaldo}): {$motivo}"
-                : '';
-            ajustarSaldoLivre($pdo, $variante, $novoLivre, $obs, $usuario['id']);
-            $novoSaldo = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . (int) $pecaId)->fetchColumn();
-
-            $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
+            $variante = variantePecaDaRota($pdo, $b);
+            $v = varianteSalva($pdo, $variante);
+            $pecaId = $v['peca_id'];
+            $s = saldosDaVariante($pdo, $variante);
+            $reservado = array_sum($s['reservado_pedido']) + array_sum($s['reservado_mes']) + array_sum($s['feira']);
+            $saldoAntes = $s['livre'] + $reservado;
+            $novoSaldo = isset($b['delta']) ? max(0, $saldoAntes + (int) $b['delta']) : max(0, (int) $b['estoque']);
+            $novoLivre = $novoSaldo - $reservado;
+            if ($novoLivre < 0) throw new Exception("{$v['nome']}: $reservado un. estão reservadas; o novo saldo não pode ficar abaixo disso.");
+            $motivo = trim((string) ($b['motivo'] ?? ''));
+            $obs = $motivo !== '' ? "Inventário de \"{$v['nome']}\" ({$saldoAntes} → {$novoSaldo}): {$motivo}" : '';
+            ajustarSaldoLivre($pdo, $variante, $novoLivre, $obs, $uid);
+            $totalPeca = (int) $pdo->query('SELECT estoque FROM produto_pecas WHERE id = ' . $pecaId)->fetchColumn();
+            $capacidade = capacidadeMontagem($pdo, $v['produto_id']);
             $pdo->commit();
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => "Ajuste de inventário da peça \"{$peca['peca_nome']}\" gravado com sucesso! Novo saldo: {$novoSaldo} un.",
+                'mensagem' => "Ajuste de inventário de \"{$v['nome']}\" gravado com sucesso! Novo saldo: {$novoSaldo} un.",
                 'peca_id' => $pecaId,
+                'variante_id' => $variante,
                 'saldo_anterior' => $saldoAntes,
-                'novo_estoque' => $novoSaldo,
+                'novo_estoque' => $totalPeca,
+                'novo_saldo_variante' => $novoSaldo,
                 'delta' => $novoSaldo - $saldoAntes,
-                'produto_id' => (int) $peca['produto_id'],
+                'produto_id' => $v['produto_id'],
                 'montavel' => $capacidade['capacidade'],
                 'gargalos' => $capacidade['gargalos'],
             ]);
@@ -184,20 +104,20 @@ if ($method === 'POST') {
         }
     }
 
-    // 3. Nova cor / insumo de cor para uma peça já cadastrada
+    // 3. Nova cor para uma peça já cadastrada: grava no cadastro e cria a variante.
     if ($acao === 'adicionar_cor') {
         $b = readJsonBody();
         $pecaId = (int) ($b['peca_id'] ?? 0);
         $corNome = trim((string) ($b['cor'] ?? ''));
-        $pesoGramas = isset($b['peso_gramas']) && $b['peso_gramas'] !== '' ? max(0.0, (float)$b['peso_gramas']) : null;
-        $tempoSegs = isset($b['tempo_producao_segundos']) && $b['tempo_producao_segundos'] !== '' ? max(0, (int)$b['tempo_producao_segundos']) : null;
+        $pesoGramas = isset($b['peso_gramas']) && $b['peso_gramas'] !== '' ? max(0.0, (float) $b['peso_gramas']) : null;
+        $tempoSegs = isset($b['tempo_producao_segundos']) && $b['tempo_producao_segundos'] !== '' ? max(0, (int) $b['tempo_producao_segundos']) : null;
 
         if (!$pecaId) jsonError('Informe a peça.');
         if ($corNome === '') jsonError('Informe o nome da cor.');
 
         $pdo->beginTransaction();
         try {
-            $stmtP = $pdo->prepare("SELECT id, produto_id, nome, estoque FROM produto_pecas WHERE id = :id FOR UPDATE");
+            $stmtP = $pdo->prepare("SELECT id, produto_id, nome, estoque, modo_cores FROM produto_pecas WHERE id = :id FOR UPDATE");
             $stmtP->execute(['id' => $pecaId]);
             $peca = $stmtP->fetch();
             if (!$peca) throw new Exception('Peça não encontrada.');
@@ -206,6 +126,7 @@ if ($method === 'POST') {
             $existe->execute(['peca_id' => $pecaId, 'cor' => $corNome]);
             if ($existe->fetch()) throw new Exception("A cor \"$corNome\" já está cadastrada para esta peça.");
 
+            // estoque da linha de cor é cópia do total da peça (compatibilidade)
             $pdo->prepare("
                 INSERT INTO produto_pecas_cores (peca_id, cor, estoque, peso_gramas, tempo_producao_segundos)
                 VALUES (:peca_id, :cor, :estoque, :peso_gramas, :tempo_producao_segundos)
@@ -218,13 +139,13 @@ if ($method === 'POST') {
             ]);
             $corId = (int) $pdo->lastInsertId();
 
-            // Atualiza peso_gramas da peça somando as cores
-            $stmtSoma = $pdo->prepare("SELECT SUM(peso_gramas) FROM produto_pecas_cores WHERE peca_id = :id AND peso_gramas > 0");
-            $stmtSoma->execute(['id' => $pecaId]);
-            $somaPeso = (float) $stmtSoma->fetchColumn();
-            if ($somaPeso > 0) {
-                $pdo->prepare("UPDATE produto_pecas SET peso_gramas = :p WHERE id = :id")->execute(['p' => $somaPeso, 'id' => $pecaId]);
+            if ($peca['modo_cores'] !== null) {
+                sincronizarVariantesDaPeca($pdo, $pecaId);
+            } elseif (corDeEstoque($corNome) !== '') {
+                $nova = varianteDe($pdo, (int) $peca['produto_id'], $pecaId, $corNome, true);
+                if (!$nova['ativo']) $pdo->prepare('UPDATE estoque_variantes SET ativo = 1 WHERE id = :id')->execute(['id' => $nova['id']]);
             }
+            $varNova = varianteDe($pdo, (int) $peca['produto_id'], $pecaId, $corNome);
 
             $capacidade = capacidadeMontagem($pdo, (int) $peca['produto_id']);
             $pdo->commit();
@@ -233,6 +154,7 @@ if ($method === 'POST') {
                 'ok' => true,
                 'mensagem' => "Cor \"$corNome\" adicionada à peça \"{$peca['nome']}\".",
                 'cor_id' => $corId,
+                'variante_id' => $varNova['id'] ?? null,
                 'peca_id' => $pecaId,
                 'cor' => $corNome,
                 'peso_gramas' => $pesoGramas,
@@ -247,7 +169,8 @@ if ($method === 'POST') {
         }
     }
 
-    // 4. Remover cor de uma peça
+    // 4. Remover cor de uma peça: só a cor desta peça (DEF-19). O saldo da cor sai
+    //    pelo livro e a variante é desativada; com reserva de pedido, recusa.
     if ($acao === 'remover_cor') {
         $b = readJsonBody();
         $corId = (int) ($b['cor_id'] ?? 0);
@@ -257,15 +180,22 @@ if ($method === 'POST') {
 
         $pdo->beginTransaction();
         try {
+            $c = $pdo->prepare('SELECT pc.peca_id, pc.cor, pp.produto_id FROM produto_pecas_cores pc JOIN produto_pecas pp ON pp.id = pc.peca_id WHERE pc.id = :id FOR UPDATE');
+            $c->execute(['id' => $corId]);
+            $cor = $c->fetch();
+            if (!$cor) throw new Exception('Cor não encontrada.');
+            if ($pecaId && (int) $cor['peca_id'] !== $pecaId) throw new Exception('Esta cor não é da peça informada.');
+            $pecaId = (int) $cor['peca_id'];
+
+            $v = corDeEstoque((string) $cor['cor']) !== '' ? varianteDe($pdo, (int) $cor['produto_id'], $pecaId, (string) $cor['cor']) : null;
+            if ($v) retirarVariante($pdo, $v['id']);
             $pdo->prepare("DELETE FROM produto_pecas_cores WHERE id = :id")->execute(['id' => $corId]);
 
-            if ($pecaId > 0) {
-                $stmtSoma = $pdo->prepare("SELECT SUM(peso_gramas) FROM produto_pecas_cores WHERE peca_id = :id AND peso_gramas > 0");
-                $stmtSoma->execute(['id' => $pecaId]);
-                $somaPeso = (float) $stmtSoma->fetchColumn();
-                if ($somaPeso > 0) {
-                    $pdo->prepare("UPDATE produto_pecas SET peso_gramas = :p WHERE id = :id")->execute(['p' => $somaPeso, 'id' => $pecaId]);
-                }
+            $stmtSoma = $pdo->prepare("SELECT SUM(peso_gramas) FROM produto_pecas_cores WHERE peca_id = :id AND peso_gramas > 0");
+            $stmtSoma->execute(['id' => $pecaId]);
+            $somaPeso = (float) $stmtSoma->fetchColumn();
+            if ($somaPeso > 0) {
+                $pdo->prepare("UPDATE produto_pecas SET peso_gramas = :p WHERE id = :id")->execute(['p' => $somaPeso, 'id' => $pecaId]);
             }
 
             $pdo->commit();
@@ -276,7 +206,7 @@ if ($method === 'POST') {
         }
     }
 
-    // 5. Montar: baixa as peças direto de produto_pecas e gera produto pronto.
+    // 5. Montar: consome as peças da receita da cor e o produto entra no livre.
     if ($acao === 'montar') {
         $b = readJsonBody();
         $produtoId = (int) ($b['produto_id'] ?? 0);
@@ -289,15 +219,20 @@ if ($method === 'POST') {
             $stmtP->execute(['id' => $produtoId]);
             $nome = $stmtP->fetchColumn();
             if ($nome === false) throw new Exception('Produto não encontrado.');
+            $temPecas = (int) $pdo->query('SELECT COUNT(*) FROM produto_pecas WHERE produto_id = ' . $produtoId)->fetchColumn();
+            if (!$temPecas) throw new Exception('Este produto não tem peças cadastradas na ficha técnica, então não dá para montar.');
 
-            $novoEstoque = montarProduto($pdo, $produtoId, $qtd, $usuario['id']);
-            $capacidade = capacidadeMontagem($pdo, $produtoId);
+            $variante = varianteProdutoDaRota($pdo, $produtoId, (int) ($b['produto_variante_id'] ?? 0));
+            $r = montar($pdo, $variante, $qtd, null, $uid);
+            $novoEstoque = (int) $pdo->query('SELECT estoque FROM produtos WHERE id = ' . $produtoId)->fetchColumn();
+            $capacidade = capacidadeMontagem($pdo, $produtoId, false, $variante);
             $pdo->commit();
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => sprintf('%d un. de "%s" montada(s). Estoque pronto: %d.', $qtd, $nome, $novoEstoque),
+                'mensagem' => $r['mensagem'] . sprintf(' Estoque pronto livre desta cor: %d.', saldo($pdo, $variante, 'livre')),
                 'novo_estoque' => $novoEstoque,
+                'produto_variante_id' => $variante,
                 'montavel' => $capacidade['capacidade'],
                 'gargalos' => $capacidade['gargalos'],
             ]);
@@ -307,7 +242,8 @@ if ($method === 'POST') {
         }
     }
 
-    // 6. Registrar produção de produto simples (ou impressão direta de produto)
+    // 6. Produção rápida de produto simples: tudo para o livre da cor.
+    //    Decisão do dono (2026-12-20): nenhum pedido recebe nada sozinho.
     if ($acao === 'registrar_producao_simples') {
         $b = readJsonBody();
         $produtoId = (int) ($b['produto_id'] ?? 0);
@@ -317,31 +253,25 @@ if ($method === 'POST') {
 
         $pdo->beginTransaction();
         try {
-            $stmtP = $pdo->prepare("SELECT id, nome, tipo, estoque, peso_gramas, tempo_producao_segundos FROM produtos WHERE id = :id FOR UPDATE");
+            $stmtP = $pdo->prepare("SELECT id, nome FROM produtos WHERE id = :id FOR UPDATE");
             $stmtP->execute(['id' => $produtoId]);
-            $prod = $stmtP->fetch();
-            if (!$prod) throw new Exception('Produto não encontrado.');
+            if (!$stmtP->fetch()) throw new Exception('Produto não encontrado.');
 
-            // Decisão do dono (2026-12-20): o que foi impresso vai sempre para o estoque
-            // livre. Nenhum pedido recebe nada sozinho; quem escolhe é o usuário
-            // (Registrar produção no item do pedido, ou Alocar estoque).
-            produzirProdutoPronto($pdo, $produtoId, $qtd, $usuario['id'], "Produção para o estoque via Fila de Impressão");
-            $pedidosAfetados = [];
-
-            $stmtNovoEstoque = $pdo->prepare("SELECT estoque FROM produtos WHERE id = :id");
-            $stmtNovoEstoque->execute(['id' => $produtoId]);
-            $novoEstoque = (int)$stmtNovoEstoque->fetchColumn();
-
+            $variante = varianteProdutoDaRota($pdo, $produtoId, (int) ($b['produto_variante_id'] ?? 0));
+            $r = producaoRapidaSimples($pdo, $variante, $qtd, $uid);
+            $novoEstoque = (int) $pdo->query('SELECT estoque FROM produtos WHERE id = ' . $produtoId)->fetchColumn();
             $pdo->commit();
 
             jsonResponse([
                 'ok' => true,
-                'mensagem' => sprintf('%d un. de "%s" produzida(s) e guardada(s) no estoque. Para mandar a um pedido, use Alocar estoque no pedido.', $qtd, $prod['nome']) . mensagemBaixas(baixasDaRequisicao()),
+                'mensagem' => $r['mensagem'],
                 'produto_id' => $produtoId,
+                'produto_variante_id' => $variante,
                 'novo_estoque' => $novoEstoque,
-                'pedidos_afetados' => array_unique($pedidosAfetados),
-                'filamento_baixas' => baixasDaRequisicao()['baixas'],
-                'filamento_aviso' => baixasDaRequisicao()['aviso'],
+                'pedidos_afetados' => [],
+                'esperando' => $r['esperando'],
+                'filamento_baixas' => $r['filamento_baixas'],
+                'filamento_aviso' => $r['filamento_aviso'],
             ]);
         } catch (Exception $e) {
             $pdo->rollBack();
@@ -354,46 +284,37 @@ if ($method === 'POST') {
 
 // ------------------------------------------------------------
 // GET /api/fabrica_pecas.php
-// A bancada inteira: por produto, as peças (com saldo da peça e cores/gramas)
-// e a Fila de Impressão 3D consolidada (o que a fábrica deve imprimir).
+// A bancada inteira: por produto, as peças (com saldo e, por cor, as variantes)
+// e a Fila de Impressão 3D por variante (peça + cor, ou produto simples + cor):
+//   a imprimir = (falta dos pedidos × receita) − (reservado para o pedido + livre da cor).
+// As chaves de hoje continuam; somam variante_id, cor da variante e dias_para_entrega.
 // ------------------------------------------------------------
 if ($method === 'GET') {
-    // Pedidos detalhados abertos
-    $stmtItensAbertos = $pdo->query("
-        SELECT
-            pi.produto_id,
-            pi.pedido_id,
-            p.data_entrega_prometida,
-            p.tipo AS pedido_tipo,
-            c.nome AS cliente_nome,
-            (pi.quantidade - pi.quantidade_produzida) AS item_restante,
-            pi.cor_variacao
+    // Itens vivos com falta, em ordem de entrega
+    $itensAbertos = $pdo->query("
+        SELECT pi.id, pi.produto_id, pi.produto_variante_id, pi.pedido_id, pi.quantidade, pi.quantidade_produzida,
+               pi.cor_variacao, pi.variacoes_json,
+               p.data_entrega_prometida, p.tipo AS pedido_tipo, c.nome AS cliente_nome,
+               (pi.quantidade - pi.quantidade_produzida) AS item_restante
         FROM pedido_itens pi
         INNER JOIN pedidos p ON p.id = pi.pedido_id
         LEFT JOIN clientes c ON c.id = p.cliente_id
         WHERE p.status IN ('aberto', 'em_producao')
           AND pi.quantidade > pi.quantidade_produzida
         ORDER BY p.data_entrega_prometida ASC, pi.id ASC
-    ");
-    $itensAbertos = $stmtItensAbertos->fetchAll();
+    ")->fetchAll();
 
+    // Demanda por produto (visão de hoje: bruta, pedidos, próxima entrega)
     $demanda = [];
     $pedidosPorProduto = [];
     foreach ($itensAbertos as $row) {
         $pid = (int) $row['produto_id'];
-        if (!isset($demanda[$pid])) {
-            $demanda[$pid] = [
-                'demanda_bruta' => 0,
-                'proxima_entrega' => $row['data_entrega_prometida'],
-                'pedidos_set' => [],
-            ];
-        }
+        $demanda[$pid] ??= ['demanda_bruta' => 0, 'proxima_entrega' => $row['data_entrega_prometida'], 'pedidos_set' => []];
         $demanda[$pid]['demanda_bruta'] += (int) $row['item_restante'];
         $demanda[$pid]['pedidos_set'][$row['pedido_id']] = true;
         if ($row['data_entrega_prometida'] && (!$demanda[$pid]['proxima_entrega'] || $row['data_entrega_prometida'] < $demanda[$pid]['proxima_entrega'])) {
             $demanda[$pid]['proxima_entrega'] = $row['data_entrega_prometida'];
         }
-
         $pedidosPorProduto[$pid][] = [
             'pedido_id' => (int) $row['pedido_id'],
             'cliente' => $row['pedido_tipo'] === 'estoque' ? 'Estoque' : ($row['cliente_nome'] ?: 'Cliente'),
@@ -402,7 +323,7 @@ if ($method === 'GET') {
             'cor' => $row['cor_variacao'] ?: null,
         ];
     }
-    foreach ($demanda as $pid => &$d) {
+    foreach ($demanda as &$d) {
         $d['qtd_pedidos'] = count($d['pedidos_set']);
         unset($d['pedidos_set']);
     }
@@ -421,6 +342,11 @@ if ($method === 'GET') {
         INNER JOIN produtos prod ON prod.id = pp.produto_id
         ORDER BY prod.nome ASC, pp.id ASC
     ")->fetchAll();
+    $pecasPorProduto = [];
+    foreach ($pecasLinhas as $l) $pecasPorProduto[(int) $l['produto_id']][] = $l;
+
+    // Demanda por variante (peça + cor, ou produto simples + cor)
+    $demVar = demandaPorVariante($pdo, $itensAbertos, $pecasPorProduto);
 
     $coresPorPeca = [];
     if ($pecasLinhas) {
@@ -436,21 +362,59 @@ if ($method === 'GET') {
         }
     }
 
+    // Uma linha da fila (peça ou produto simples) para uma variante com falta
+    $linhaDaFila = function (string $id, string $tipo, array $base, array $variante, array $dv, int $aImprimir, int $livre,
+                             int $tempo1un, float $peso1un, int $porUnidade, array $cores) {
+        $tempoFila = (int) round($tempo1un * $aImprimir);
+        $pesoFila = round($peso1un * $aImprimir, 2);
+        $urg = urgenciaDaEntrega($dv['proxima_entrega']);
+        return $base + [
+            'id' => $id,
+            'tipo' => $tipo,
+            'variante_id' => $variante['id'],
+            'variante_nome' => $variante['nome'],
+            'a_imprimir' => $aImprimir,
+            'quantidade_a_imprimir' => $aImprimir,
+            'estoque' => $livre,
+            'estoque_atual' => $livre,
+            'livre' => $livre,
+            'por_unidade' => $porUnidade,
+            'unidades_por_produto' => $porUnidade,
+            'necessario' => $dv['necessario'],
+            'necessario_pedidos' => $dv['necessario'],
+            'tempo_1un_segundos' => $tempo1un,
+            'tempo_1un_formatado' => formatarTempoHHMMSS($tempo1un),
+            'tempo_unitario_formatado' => formatarTempoHHMMSS($tempo1un),
+            'tempo_total_segundos' => $tempoFila,
+            'tempo_total_formatado' => formatarTempoHHMMSS($tempoFila),
+            'peso_1un_gramas' => $peso1un,
+            'peso_unitario_gramas' => $peso1un,
+            'peso_total_gramas' => $pesoFila,
+            'peso_conjunto_gramas' => round($peso1un * $porUnidade, 2),
+            'tempo_conjunto_segundos' => $tempo1un * $porUnidade,
+            'cor' => $variante['cor'] !== '' ? $variante['cor'] : null,
+            'cores' => $cores,
+            'proxima_entrega' => $dv['proxima_entrega'],
+            'dias_para_entrega' => diasParaEntrega($dv['proxima_entrega']),
+            'urgencia' => $urg,
+            'urgencia_tag' => $urg,
+            'pedidos' => $dv['pedidos'],
+        ];
+    };
+
     $produtos = [];
-    $totalAImprimir = 0;
     $totalEstoquePecas = 0;
-    $pecasComFila = 0;
     $filaImpressao = [];
 
-    // 1. Processa produtos compostos (que possuem peças em produto_pecas)
+    // 1. Produtos compostos (com peças em produto_pecas)
     foreach ($pecasLinhas as $l) {
         $pid = (int) $l['produto_id'];
+        $pecaId = (int) $l['peca_id'];
 
         if (!isset($produtos[$pid])) {
             $d = $demanda[$pid] ?? null;
             $demandaBruta = $d ? (int) $d['demanda_bruta'] : 0;
             $estoquePronto = (int) $l['estoque_produto_pronto'];
-
             $produtos[$pid] = [
                 'id' => $pid,
                 'nome' => $l['produto_nome'],
@@ -471,48 +435,14 @@ if ($method === 'GET') {
         }
 
         $porUnidade = max(1, (int) $l['por_unidade']);
-        $cores = $coresPorPeca[(int) $l['peca_id']] ?? [];
+        $cores = $coresPorPeca[$pecaId] ?? [];
         $estoquePeca = (int) ($l['peca_estoque'] ?? 0);
-        $demandaLiquida = $produtos[$pid]['demanda_liquida'];
-
         $produtos[$pid]['montavel'] = min($produtos[$pid]['montavel'], intdiv(max(0, $estoquePeca), $porUnidade));
-
-        $necessario = $demandaLiquida * $porUnidade;
-        $aImprimir = max(0, $necessario - $estoquePeca);
-
-        $totalAImprimir += $aImprimir;
         $totalEstoquePecas += $estoquePeca;
-        if ($aImprimir > 0) $pecasComFila++;
 
-        $proxima = $produtos[$pid]['proxima_entrega'];
-        $status = 'ok';
-        $urgencia = 'normal';
-        if ($aImprimir > 0) {
-            $hoje = date('Y-m-d');
-            $amanha = date('Y-m-d', strtotime('+1 day'));
-            if ($proxima && $proxima < $hoje) {
-                $status = 'urgente';
-                $urgencia = 'atrasado';
-            } elseif ($proxima && $proxima <= $amanha) {
-                $status = 'urgente';
-                $urgencia = 'hoje';
-            } elseif ($proxima) {
-                $status = 'imprimir';
-                $urgencia = 'proximo';
-            } else {
-                $status = 'imprimir';
-                $urgencia = 'estoque';
-            }
-        }
-
-        // Peso e tempo cadastrados são POR UNIDADE da peça (migração 019); o conjunto
-        // da receita é unidade × quantidade por produto.
+        // Peso e tempo cadastrados são POR UNIDADE da peça (migração 019).
         $tempoPeca1un = (int) ($l['peca_tempo'] ?? 0);
         $pesoPeca1un = (float) ($l['peca_peso'] ?? 0);
-        $tempoUnitario = $tempoPeca1un;
-        $pesoUnitario = $pesoPeca1un;
-        $tempoFilaSegundos = (int) round($tempoUnitario * $aImprimir);
-        $pesoFilaGramas = round($pesoUnitario * $aImprimir, 2);
 
         $coresFormatadas = array_map(fn($c) => [
             'cor_id' => (int) $c['cor_id'],
@@ -521,11 +451,57 @@ if ($method === 'GET') {
             'estoque' => $estoquePeca,
             'peso_gramas' => $c['peso_gramas'] !== null ? (float) $c['peso_gramas'] : null,
             'tempo_producao_segundos' => $c['tempo_producao_segundos'] !== null ? (int) $c['tempo_producao_segundos'] : null,
-            'tempo_formatado' => $c['tempo_producao_segundos'] !== null ? formatarTempoHHMMSS((int)$c['tempo_producao_segundos']) : null,
+            'tempo_formatado' => $c['tempo_producao_segundos'] !== null ? formatarTempoHHMMSS((int) $c['tempo_producao_segundos']) : null,
         ], $cores);
 
-        $pecaInfo = [
-            'peca_id' => (int) $l['peca_id'],
+        // Variantes da peça: as cadastradas e as que algum pedido pede
+        $variantes = variantesParaBancada($pdo, $pid, $pecaId);
+        $idsBancada = array_column($variantes, 'variante_id');
+        foreach (array_keys($demVar) as $vid) {
+            if (in_array($vid, $idsBancada, true)) continue;
+            $vv = varianteSalva($pdo, $vid);
+            if ($vv && $vv['peca_id'] === $pecaId) {
+                $s = saldosDaVariante($pdo, $vid);
+                $variantes[] = ['variante_id' => $vid, 'nome' => $vv['nome'], 'cor' => $vv['cor'] !== '' ? $vv['cor'] : null,
+                    'cor_hex' => $vv['cor'] !== '' ? corHexDoFilamento($pdo, $vv['cor']) : null,
+                    'livre' => $s['livre'], 'reservado' => array_sum($s['reservado_pedido']), 'composicao' => composicaoDaVariante($pdo, $vid)];
+            }
+        }
+
+        $necessario = 0;
+        $aImprimir = 0;
+        $proximaPeca = null;
+        foreach ($variantes as &$vb) {
+            $dv = $demVar[$vb['variante_id']] ?? null;
+            $vb['necessario_pedidos'] = $dv['necessario'] ?? 0;
+            $vb['a_imprimir'] = $dv ? max(0, $dv['necessario'] - max(0, $vb['livre'])) : 0;
+            $necessario += $vb['necessario_pedidos'];
+            $aImprimir += $vb['a_imprimir'];
+            if ($vb['a_imprimir'] > 0) {
+                if ($dv['proxima_entrega'] && (!$proximaPeca || $dv['proxima_entrega'] < $proximaPeca)) $proximaPeca = $dv['proxima_entrega'];
+                $vObj = varianteSalva($pdo, $vb['variante_id']);
+                $filaImpressao[] = $linhaDaFila("peca_{$pecaId}_v{$vb['variante_id']}", 'peca', [
+                    'peca_id' => $pecaId,
+                    'produto_id' => $pid,
+                    'produto_nome' => $l['produto_nome'],
+                    'item_nome' => $l['peca_nome'],
+                    'peca_nome' => $l['peca_nome'],
+                    'foto' => $l['peca_foto'] ?: $l['produto_foto'],
+                ], $vObj, $dv, $vb['a_imprimir'], max(0, $vb['livre']), $tempoPeca1un, $pesoPeca1un, $porUnidade, $coresFormatadas);
+            }
+        }
+        unset($vb);
+
+        $status = 'ok';
+        $urgencia = 'normal';
+        if ($aImprimir > 0) {
+            $urgencia = urgenciaDaEntrega($proximaPeca);
+            $status = in_array($urgencia, ['atrasado', 'hoje'], true) ? 'urgente' : 'imprimir';
+        }
+        $tempoFilaSegundos = (int) round($tempoPeca1un * $aImprimir);
+
+        $produtos[$pid]['pecas'][] = [
+            'peca_id' => $pecaId,
             'nome' => $l['peca_nome'],
             'foto' => $l['peca_foto'],
             'por_unidade' => $porUnidade,
@@ -536,7 +512,7 @@ if ($method === 'GET') {
             'peso_gramas' => $pesoPeca1un,
             'peso_conjunto_gramas' => round($pesoPeca1un * $porUnidade, 2),
             'tempo_conjunto_segundos' => $tempoPeca1un * $porUnidade,
-            'peso_fila_gramas' => $pesoFilaGramas,
+            'peso_fila_gramas' => round($pesoPeca1un * $aImprimir, 2),
             'estoque' => $estoquePeca,
             'rende' => intdiv(max(0, $estoquePeca), $porUnidade),
             'necessario_pedidos' => $necessario,
@@ -545,72 +521,29 @@ if ($method === 'GET') {
             'status' => $status,
             'urgencia' => $urgencia,
             'cores' => $coresFormatadas,
+            'variantes' => $variantes,
         ];
-
-        $produtos[$pid]['pecas'][] = $pecaInfo;
-
-        // Se falta imprimir essa peça, adiciona à Fila Prática de Impressão
-        if ($aImprimir > 0) {
-            $corPrincipal = !empty($coresFormatadas) ? ($coresFormatadas[0]['cor'] ?? null) : null;
-            $filaImpressao[] = [
-                'id' => 'peca_' . $l['peca_id'],
-                'tipo' => 'peca',
-                'peca_id' => (int) $l['peca_id'],
-                'produto_id' => $pid,
-                'produto_nome' => $l['produto_nome'],
-                'item_nome' => $l['peca_nome'],
-                'peca_nome' => $l['peca_nome'],
-                'foto' => $l['peca_foto'] ?: $l['produto_foto'],
-                'a_imprimir' => $aImprimir,
-                'quantidade_a_imprimir' => $aImprimir,
-                'estoque' => $estoquePeca,
-                'estoque_atual' => $estoquePeca,
-                'por_unidade' => $porUnidade,
-                'unidades_por_produto' => $porUnidade,
-                'necessario' => $necessario,
-                'necessario_pedidos' => $necessario,
-                'tempo_1un_segundos' => $tempoPeca1un,
-                'tempo_1un_formatado' => formatarTempoHHMMSS($tempoPeca1un),
-                'tempo_unitario_formatado' => formatarTempoHHMMSS($tempoPeca1un),
-                'tempo_total_segundos' => $tempoFilaSegundos,
-                'tempo_total_formatado' => formatarTempoHHMMSS($tempoFilaSegundos),
-                'peso_1un_gramas' => $pesoPeca1un,
-                'peso_unitario_gramas' => $pesoPeca1un,
-                'peso_total_gramas' => $pesoFilaGramas,
-                'peso_conjunto_gramas' => round($pesoPeca1un * $porUnidade, 2),
-                'tempo_conjunto_segundos' => $tempoPeca1un * $porUnidade,
-                'cor' => $corPrincipal,
-                'cores' => $coresFormatadas,
-                'proxima_entrega' => $produtos[$pid]['proxima_entrega'],
-                'urgencia' => $urgencia,
-                'urgencia_tag' => $urgencia,
-                'pedidos' => $pedidosPorProduto[$pid] ?? [],
-            ];
-        }
     }
 
-    // 2. Processa produtos simples (sem peças cadastradas) que possuem demanda aberta ou pedidos
+    // 2. Produtos simples (sem peças) com demanda, estoque ou ativos
     $idsCompostos = array_keys($produtos);
     $clausulaNot = $idsCompostos ? ('AND id NOT IN (' . implode(',', $idsCompostos) . ')') : '';
-    $stmtSimples = $pdo->query("
+    $produtosSimples = $pdo->query("
         SELECT id, nome, tipo, foto, ativo, estoque, peso_gramas, tempo_producao_segundos
         FROM produtos
         WHERE (ativo = 1 OR id IN (SELECT DISTINCT produto_id FROM pedido_itens))
         $clausulaNot
         ORDER BY nome ASC
-    ");
-    $produtosSimples = $stmtSimples->fetchAll();
+    ")->fetchAll();
 
-    // Carrega cores de produtos simples (produto_cores)
-    $stmtCoresSimples = $pdo->query("SELECT id, produto_id, cor, peso_gramas, tempo_producao_segundos FROM produto_cores ORDER BY id ASC");
     $coresPorProdSimples = [];
-    foreach ($stmtCoresSimples->fetchAll() as $cs) {
-        $coresPorProdSimples[(int)$cs['produto_id']][] = [
-            'cor_id' => (int)$cs['id'],
+    foreach ($pdo->query("SELECT id, produto_id, cor, peso_gramas, tempo_producao_segundos FROM produto_cores ORDER BY id ASC")->fetchAll() as $cs) {
+        $coresPorProdSimples[(int) $cs['produto_id']][] = [
+            'cor_id' => (int) $cs['id'],
             'cor' => $cs['cor'],
-            'peso_gramas' => (float)$cs['peso_gramas'],
-            'tempo_producao_segundos' => (int)$cs['tempo_producao_segundos'],
-            'tempo_formatado' => formatarTempoHHMMSS((int)$cs['tempo_producao_segundos']),
+            'peso_gramas' => (float) $cs['peso_gramas'],
+            'tempo_producao_segundos' => (int) $cs['tempo_producao_segundos'],
+            'tempo_formatado' => formatarTempoHHMMSS((int) $cs['tempo_producao_segundos']),
         ];
     }
 
@@ -619,29 +552,32 @@ if ($method === 'GET') {
         $d = $demanda[$pid] ?? null;
         $demandaBruta = $d ? (int) $d['demanda_bruta'] : 0;
         $estoquePronto = (int) $ps['estoque'];
-        $demandaLiquida = max(0, $demandaBruta - $estoquePronto);
-
-        // Se não tem demanda e estoque é 0 e não está ativo, ignora
-        if ($demandaBruta <= 0 && $estoquePronto <= 0 && !(int)$ps['ativo']) continue;
-
-        $proxima = $d['proxima_entrega'] ?? null;
-        $urgencia = 'normal';
-        if ($demandaLiquida > 0) {
-            $hoje = date('Y-m-d');
-            $amanha = date('Y-m-d', strtotime('+1 day'));
-            if ($proxima && $proxima < $hoje) $urgencia = 'atrasado';
-            elseif ($proxima && $proxima <= $amanha) $urgencia = 'hoje';
-            elseif ($proxima) $urgencia = 'proximo';
-            else $urgencia = 'estoque';
-        }
+        if ($demandaBruta <= 0 && $estoquePronto <= 0 && !(int) $ps['ativo']) continue;
 
         $tempo1un = (int) ($ps['tempo_producao_segundos'] ?? 0);
         $peso1un = (float) ($ps['peso_gramas'] ?? 0);
-        $tempoFila = $tempo1un * $demandaLiquida;
-        $pesoFila = round($peso1un * $demandaLiquida, 2);
-
         $coresProd = $coresPorProdSimples[$pid] ?? [];
 
+        // Fila por cor do produto
+        $aImprimirProd = 0;
+        foreach ($demVar as $vid => $dv) {
+            $vv = varianteSalva($pdo, $vid);
+            if (!$vv || $vv['produto_id'] !== $pid || $vv['peca_id'] !== 0) continue;
+            $livre = max(0, saldo($pdo, $vid, 'livre'));
+            $falta = max(0, $dv['necessario'] - $livre);
+            if ($falta <= 0) continue;
+            $aImprimirProd += $falta;
+            $filaImpressao[] = $linhaDaFila("prod_{$pid}_v$vid", 'simples', [
+                'peca_id' => 0,
+                'produto_id' => $pid,
+                'produto_nome' => $ps['nome'],
+                'item_nome' => $ps['nome'],
+                'peca_nome' => $ps['nome'],
+                'foto' => $ps['foto'],
+            ], $vv, $dv, $falta, $livre, $tempo1un, $peso1un, 1, $coresProd);
+        }
+
+        $tempoFila = $tempo1un * $aImprimirProd;
         $produtos[$pid] = [
             'id' => $pid,
             'nome' => $ps['nome'],
@@ -650,62 +586,24 @@ if ($method === 'GET') {
             'ativo' => (int) $ps['ativo'],
             'estoque' => $estoquePronto,
             'em_producao' => $demandaBruta,
-            'demanda_liquida' => $demandaLiquida,
+            'demanda_liquida' => $aImprimirProd,
             'qtd_pedidos' => $d ? (int) $d['qtd_pedidos'] : 0,
-            'proxima_entrega' => $proxima,
+            'proxima_entrega' => $d['proxima_entrega'] ?? null,
             'pedidos_detalhe' => $pedidosPorProduto[$pid] ?? [],
             'montavel' => $estoquePronto,
-            'gargalos' => $demandaLiquida > 0 ? [$ps['nome']] : [],
+            'gargalos' => $aImprimirProd > 0 ? [$ps['nome']] : [],
             'pecas' => [],
             'is_simples' => true,
             'total_pecas_por_unidade' => 1,
-            'total_a_imprimir' => $demandaLiquida,
+            'total_a_imprimir' => $aImprimirProd,
             'tempo_fila_segundos' => $tempoFila,
             'tempo_fila_formatado' => formatarTempoHHMMSS($tempoFila),
-            'peso_fila_gramas' => $pesoFila,
+            'peso_fila_gramas' => round($peso1un * $aImprimirProd, 2),
             'tempo_un_formatado' => formatarTempoHHMMSS($tempo1un),
             'peso_un_gramas' => $peso1un,
             'cores' => $coresProd,
+            'variantes' => variantesParaBancada($pdo, $pid, 0),
         ];
-
-        if ($demandaLiquida > 0) {
-            $totalAImprimir += $demandaLiquida;
-            $pecasComFila++;
-
-            $corPrincipal = !empty($coresProd) ? ($coresProd[0]['cor'] ?? null) : null;
-            $filaImpressao[] = [
-                'id' => 'prod_' . $pid,
-                'tipo' => 'simples',
-                'peca_id' => 0,
-                'produto_id' => $pid,
-                'produto_nome' => $ps['nome'],
-                'item_nome' => $ps['nome'],
-                'peca_nome' => $ps['nome'],
-                'foto' => $ps['foto'],
-                'a_imprimir' => $demandaLiquida,
-                'quantidade_a_imprimir' => $demandaLiquida,
-                'estoque' => $estoquePronto,
-                'estoque_atual' => $estoquePronto,
-                'por_unidade' => 1,
-                'unidades_por_produto' => 1,
-                'necessario' => $demandaBruta,
-                'necessario_pedidos' => $demandaBruta,
-                'tempo_1un_segundos' => $tempo1un,
-                'tempo_1un_formatado' => formatarTempoHHMMSS($tempo1un),
-                'tempo_unitario_formatado' => formatarTempoHHMMSS($tempo1un),
-                'tempo_total_segundos' => $tempoFila,
-                'tempo_total_formatado' => formatarTempoHHMMSS($tempoFila),
-                'peso_1un_gramas' => $peso1un,
-                'peso_unitario_gramas' => $peso1un,
-                'peso_total_gramas' => $pesoFila,
-                'cor' => $corPrincipal,
-                'cores' => $coresProd,
-                'proxima_entrega' => $proxima,
-                'urgencia' => $urgencia,
-                'urgencia_tag' => $urgencia,
-                'pedidos' => $pedidosPorProduto[$pid] ?? [],
-            ];
-        }
     }
 
     $lista = [];
@@ -714,9 +612,7 @@ if ($method === 'GET') {
         if (!$p['is_simples']) {
             $p['montavel'] = $p['montavel'] === PHP_INT_MAX ? 0 : $p['montavel'];
             foreach ($p['pecas'] as $peca) {
-                if ($peca['rende'] === $p['montavel']) {
-                    $p['gargalos'][] = $peca['nome'];
-                }
+                if ($peca['rende'] === $p['montavel']) $p['gargalos'][] = $peca['nome'];
             }
             $p['total_pecas_por_unidade'] = array_sum(array_column($p['pecas'], 'por_unidade'));
             $p['total_a_imprimir'] = array_sum(array_column($p['pecas'], 'a_imprimir'));
@@ -725,22 +621,17 @@ if ($method === 'GET') {
             $p['tempo_fila_formatado'] = formatarTempoHHMMSS($tempoFilaProd);
             $p['peso_fila_gramas'] = round(array_sum(array_column($p['pecas'], 'peso_fila_gramas')), 2);
         }
-
         $totalMontavel += $p['montavel'];
         $lista[] = $p;
     }
 
     usort($lista, function ($a, $b) {
-        if (($a['total_a_imprimir'] > 0) !== ($b['total_a_imprimir'] > 0)) {
-            return $a['total_a_imprimir'] > 0 ? -1 : 1;
-        }
-        if (($a['montavel'] > 0) !== ($b['montavel'] > 0)) {
-            return $a['montavel'] > 0 ? -1 : 1;
-        }
+        if (($a['total_a_imprimir'] > 0) !== ($b['total_a_imprimir'] > 0)) return $a['total_a_imprimir'] > 0 ? -1 : 1;
+        if (($a['montavel'] > 0) !== ($b['montavel'] > 0)) return $a['montavel'] > 0 ? -1 : 1;
         return strcmp($a['nome'], $b['nome']);
     });
 
-    // Ordena a fila de impressão por urgência
+    // Fila por urgência, depois entrega, depois nome
     $ordemUrgencia = ['atrasado' => 1, 'hoje' => 2, 'proximo' => 3, 'normal' => 4, 'estoque' => 5];
     usort($filaImpressao, function ($a, $b) use ($ordemUrgencia) {
         $uA = $ordemUrgencia[$a['urgencia']] ?? 9;
@@ -750,7 +641,7 @@ if ($method === 'GET') {
             $cmp = strcmp($a['proxima_entrega'], $b['proxima_entrega']);
             if ($cmp !== 0) return $cmp;
         }
-        return strcmp($a['item_nome'], $b['item_nome']);
+        return strcmp($a['item_nome'] . ' ' . ($a['cor'] ?? ''), $b['item_nome'] . ' ' . ($b['cor'] ?? ''));
     });
 
     $totalTempoFilaGeral = array_sum(array_column($filaImpressao, 'tempo_total_segundos'));
