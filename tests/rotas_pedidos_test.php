@@ -256,6 +256,22 @@ try {
         igual($livre, saldo($pdo, $vVerm, 'livre'));
         semFuros($pdo);
     });
+
+    caso('produto com muitas peças: o texto das cores é cortado em 255 e o pedido salva', function () use ($pdo, $srv, $novoPedido, $itensDe, $hoje) {
+        $heli = criaProduto($pdo, ['nome' => 'Helicóptero', 'tipo' => 'composto']);
+        for ($n = 1; $n <= 13; $n++) {
+            criaPeca($pdo, $heli, ['nome' => "Peça de nome comprido $n", 'cores' => [['cor' => 'Vermelho', 'peso_gramas' => 1]]]);
+        }
+        $p = $novoPedido([['produto_id' => $heli, 'quantidade' => 1]]);
+        $it = $itensDe($p)[0];
+        igual(255, mb_strlen($it['cor_variacao']));
+        $json = $pdo->query('SELECT variacoes_json FROM pedido_itens WHERE id = ' . (int) $it['id'])->fetchColumn();
+        igual(13, count(json_decode($json, true)['pecas']), 'a lista completa fica no JSON');
+        $r = pedeApi($srv, 'PUT', "api/pedidos.php?id=$p", ['tipo' => 'venda', 'data_pedido' => $hoje, 'data_entrega_prometida' => $hoje,
+            'cliente_novo' => ['nome' => 'Cliente longo'],
+            'itens' => [['id' => (int) $it['id'], 'produto_id' => $heli, 'quantidade' => 2, 'cor_variacao' => str_repeat('Peça: Vermelho | ', 20)]]]);
+        igual(200, $r['status'], $r['texto']);
+    });
 } finally {
     ($srv['parar'])();
 }

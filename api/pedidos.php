@@ -142,7 +142,9 @@ function variacaoDoCorpo(PDO $pdo, int $produtoId, array $item): array {
     $variacoesJson = !empty($item['variacoes_json'])
         ? (is_string($item['variacoes_json']) ? $item['variacoes_json'] : json_encode($item['variacoes_json'], JSON_UNESCAPED_UNICODE))
         : null;
-    return resolverVariacaoItemPadrao($pdo, $produtoId, $corVariacao, $variacoesJson);
+    [$corVariacao, $variacoesJson] = resolverVariacaoItemPadrao($pdo, $produtoId, $corVariacao, $variacoesJson);
+    // A coluna guarda 255 letras; a lista completa das peças fica no variacoes_json
+    return [$corVariacao === null ? null : mb_substr($corVariacao, 0, 255), $variacoesJson];
 }
 
 // Item novo: sempre sem nada pronto e sem reserva (a reserva é um clique).
