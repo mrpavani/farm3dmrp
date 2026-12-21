@@ -189,6 +189,32 @@ function receitaDoProduto(PDO $pdo, int $produtoVarianteId): array {
 }
 
 function gravarReceita(PDO $pdo, int $produtoVarianteId, array $linhas): void {
+    $porVariante = validarReceita($pdo, $produtoVarianteId, $linhas);
+    emTransacao($pdo, function () use ($pdo, $produtoVarianteId, $porVariante) {
+        $pdo->prepare('DELETE FROM receita_itens WHERE produto_variante_id = :v')->execute(['v' => $produtoVarianteId]);
+        $ins = $pdo->prepare('INSERT INTO receita_itens (produto_variante_id, peca_variante_id, quantidade) VALUES (:p, :v, :q)');
+        foreach ($porVariante as $v => $q) $ins->execute(['p' => $produtoVarianteId, 'v' => $v, 'q' => $q]);
+    });
+}
+
+// Receita própria de um item de pedido (troca pontual): mesma regra da receita do produto.
+// Só antes de produzir. Atualiza o texto da cor do item.
+function gravarReceitaDoItem(PDO $pdo, int $pedidoItemId, int $produtoVarianteId, array $linhas): void {
+    $porVariante = validarReceita($pdo, $produtoVarianteId, $linhas);
+    emTransacao($pdo, function () use ($pdo, $pedidoItemId, $porVariante) {
+        $it = itemDoPedido($pdo, $pedidoItemId, true);
+        if ((int) $it['quantidade_produzida'] > 0) {
+            throw new Exception('Este item já tem unidades prontas: a troca de cor só vale antes de produzir.');
+        }
+        $pdo->prepare('DELETE FROM pedido_item_receita WHERE pedido_item_id = :i')->execute(['i' => $pedidoItemId]);
+        $ins = $pdo->prepare('INSERT INTO pedido_item_receita (pedido_item_id, peca_variante_id, quantidade) VALUES (:i, :v, :q)');
+        foreach ($porVariante as $v => $q) $ins->execute(['i' => $pedidoItemId, 'v' => $v, 'q' => $q]);
+        atualizarVariacaoDoItem($pdo, $pedidoItemId);
+    });
+}
+
+// Confere que as linhas são peças deste produto e fecham a ficha técnica. Devolve [peca_variante_id => qtd].
+function validarReceita(PDO $pdo, int $produtoVarianteId, array $linhas): array {
     $prod = varianteSalva($pdo, $produtoVarianteId);
     if (!$prod || $prod['peca_id'] !== 0) throw new Exception('A receita é de uma cor do produto.');
     $somaPorPeca = [];
@@ -210,11 +236,7 @@ function gravarReceita(PDO $pdo, int $produtoVarianteId, array $linhas): void {
         $pede = max(1, (int) $p['quantidade']);
         if ($soma !== $pede) throw new Exception("{$p['nome']}: a receita soma $soma, a ficha pede $pede");
     }
-    emTransacao($pdo, function () use ($pdo, $produtoVarianteId, $porVariante) {
-        $pdo->prepare('DELETE FROM receita_itens WHERE produto_variante_id = :v')->execute(['v' => $produtoVarianteId]);
-        $ins = $pdo->prepare('INSERT INTO receita_itens (produto_variante_id, peca_variante_id, quantidade) VALUES (:p, :v, :q)');
-        foreach ($porVariante as $v => $q) $ins->execute(['p' => $produtoVarianteId, 'v' => $v, 'q' => $q]);
-    });
+    return $porVariante;
 }
 
 // ------------------------------------------------------------------

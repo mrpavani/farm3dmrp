@@ -30,6 +30,21 @@ try {
     ");
     $todosProdutos = $stmtProds->fetchAll();
 
+    // Estoque de produto pronto = livre (de todas as cores); reservado para pedido fica à parte.
+    $porLocal = $pdo->query("
+        SELECT v.produto_id, s.local, SUM(GREATEST(s.quantidade, 0)) AS q
+        FROM estoque_variantes v JOIN estoque_saldos s ON s.variante_id = v.id
+        WHERE v.peca_id = 0 AND s.local IN ('livre', 'reservado_pedido')
+        GROUP BY v.produto_id, s.local
+    ")->fetchAll();
+    $livrePorProduto = [];
+    $reservadoPorProduto = [];
+    foreach ($porLocal as $l) {
+        if ($l['local'] === 'livre') $livrePorProduto[(int) $l['produto_id']] = (int) $l['q'];
+        else $reservadoPorProduto[(int) $l['produto_id']] = (int) $l['q'];
+    }
+    $totalReservadoPedidos = array_sum($reservadoPorProduto);
+
     $totalUnidadesProntas = 0;
     $modelosProntos = 0;
     $valorVendaEstoquePronto = 0.0;
@@ -37,6 +52,8 @@ try {
     $produtosComEstoque = [];
 
     foreach ($todosProdutos as &$prod) {
+        $prod['estoque'] = $livrePorProduto[(int) $prod['id']] ?? 0;
+        $prod['reservado_pedidos'] = $reservadoPorProduto[(int) $prod['id']] ?? 0;
         $est = (int) $prod['estoque'];
         $preco = (float) $prod['preco'];
         $custo = (float) $prod['custo_total'];
@@ -56,6 +73,8 @@ try {
         }
     }
     unset($prod);
+    usort($todosProdutos, fn($a, $b) => [$b['estoque'], $a['nome']] <=> [$a['estoque'], $b['nome']]);
+    usort($produtosComEstoque, fn($a, $b) => [$b['estoque'], $a['nome']] <=> [$a['estoque'], $b['nome']]);
 
     // ==========================================
     // 2. FILAMENTOS & MATÉRIA-PRIMA
@@ -123,13 +142,16 @@ try {
     $pedidosUrgentes = 0; // entrega em até 3 dias
     $pedidosCriticosLista = [];
 
+    $vendasValidas = 0;
     foreach ($todosPedidos as $ped) {
         $st = $ped['status'];
         if (isset($pedidosPorStatus[$st])) {
             $pedidosPorStatus[$st]++;
         }
         $v = (float) $ped['valor_total'];
-        if (isset($valoresPorStatus[$st])) {
+        // Valores (carteira, entregue, ticket) só de venda: ordem de estoque não é dinheiro (DEF-17)
+        if ($ped['tipo'] === 'venda' && $st !== 'cancelado') $vendasValidas++;
+        if ($ped['tipo'] === 'venda' && isset($valoresPorStatus[$st])) {
             $valoresPorStatus[$st] += $v;
         }
 
@@ -148,7 +170,7 @@ try {
         }
     }
 
-    $totalPedidosValidos = count($todosPedidos) - $pedidosPorStatus['cancelado'];
+    $totalPedidosValidos = $vendasValidas;
     $valorEmCarteira = $valoresPorStatus['aberto'] + $valoresPorStatus['em_producao'] + $valoresPorStatus['pronto'];
     $valorTotalRealizado = $valoresPorStatus['entregue'];
     $ticketMedio = $totalPedidosValidos > 0 ? (($valorEmCarteira + $valorTotalRealizado) / $totalPedidosValidos) : 0.0;
@@ -163,6 +185,7 @@ try {
             'produtos_valor_venda_estoque' => round($valorVendaEstoquePronto, 2),
             'produtos_valor_custo_estoque' => round($valorCustoEstoquePronto, 2),
             'produtos_lucro_potencial' => round($valorVendaEstoquePronto - $valorCustoEstoquePronto, 2),
+            'reservado_pedidos' => $totalReservadoPedidos,
 
             // Filamentos
             'filamentos_total_cadastrados' => count($filamentosLista),

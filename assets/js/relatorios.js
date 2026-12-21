@@ -53,7 +53,7 @@ async function gerar() {
     if (!de || !ate) return App.toast('Informe as datas inicial e final.', 'erro');
 
     const params = new URLSearchParams({ data_de: de, data_ate: ate, base: $('relBase').value });
-    [['relProduto', 'produto_id'], ['relCliente', 'cliente_id'],
+    [['relProduto', 'produto_id'], ['relCliente', 'cliente_id'], ['relUsuario', 'usuario_id'],
      ['relStatus', 'status'], ['relTipo', 'tipo']].forEach(([id, chave]) => {
         if ($(id).value) params.set(chave, $(id).value);
     });
@@ -707,6 +707,7 @@ window.removerLinhaEvento = removerLinhaEvento;
     await Promise.all([
         popular('api/produtos.php?todos=1', $('relProduto'), p => [p.id, p.nome + (Number(p.ativo) ? '' : ' (inativo)')]),
         popular('api/clientes.php', $('relCliente'), c => [c.id, c.nome]),
+        popular('api/usuarios.php', $('relUsuario'), u => [u.id, u.nome + (Number(u.ativo) ? '' : ' (inativo)')]),
     ]);
     definirPeriodo('mes');
     const hashAba = window.location.hash ? window.location.hash.replace('#', '') : '';

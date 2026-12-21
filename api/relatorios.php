@@ -224,14 +224,17 @@ $aFabricar = consultar($pdo, "
 ", $params);
 
 // ---------- Log de produção dos itens selecionados ----------
+// LEFT JOIN no item: a produção de um item que foi removido do pedido continua
+// contando (producoes guarda produto_id e pedido_id desde a migração 020).
+$whereProducao = str_replace('pi.produto_id', 'COALESCE(pi.produto_id, pr.produto_id)', $whereSql);
 $baseProducao = "
     FROM producoes pr
-    JOIN pedido_itens pi ON pi.id = pr.pedido_item_id
-    JOIN pedidos p   ON p.id = pi.pedido_id
-    JOIN produtos prod ON prod.id = pi.produto_id
+    LEFT JOIN pedido_itens pi ON pi.id = pr.pedido_item_id
+    JOIN pedidos p   ON p.id = COALESCE(pi.pedido_id, pr.pedido_id)
+    JOIN produtos prod ON prod.id = COALESCE(pi.produto_id, pr.produto_id)
     LEFT JOIN clientes c ON c.id = p.cliente_id
     LEFT JOIN usuarios u ON u.id = pr.usuario_id
-    $whereSql
+    $whereProducao
 ";
 
 $producaoPorDia = consultar($pdo, "

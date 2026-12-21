@@ -65,6 +65,10 @@ require __DIR__ . '/includes/header.php';
                 <label for="relCliente">Cliente</label>
                 <select id="relCliente"><option value="">Todos</option></select>
             </div>
+            <div>
+                <label for="relUsuario">Usuário</label>
+                <select id="relUsuario"><option value="">Todos</option></select>
+            </div>
             <div class="acoes">
                 <button type="button" id="btnGerar">Gerar</button>
             </div>
@@ -83,7 +87,7 @@ require __DIR__ . '/includes/header.php';
         <div class="card-titulo">
             <div>
                 <h2 id="tituloPeriodo">Período</h2>
-                <p id="avisoPreco">Valores calculados pelo preço de tabela atual de cada produto.</p>
+                <p id="avisoPreco">Valores calculados pelo preço praticado em cada pedido.</p>
             </div>
             <div class="nao-imprimir" style="display:flex; gap:8px;">
                 <button type="button" class="secundario pequeno" id="btnCsv">Exportar CSV</button>

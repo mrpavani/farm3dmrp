@@ -10,7 +10,9 @@ $pdo = getDB();
 // Visão "o que fabricar": itens ainda não produzidos de pedidos em aberto
 // ou em produção (de clientes e ordens de estoque), agrupados por produto. Para cada produto:
 //   total a fabricar, nº de pedidos, próxima entrega,
-//   quantidade por data de entrega e a lista de pedidos (itens).
+//   quantidade por data de entrega, quantidade por cor (por_cor) e a lista de pedidos (itens).
+// Falta = quantidade − pronto/reservado do item (quantidade_produzida): o que já está
+// reservado para o pedido não aparece de novo.
 // Ordenado pelo produto com entrega mais próxima.
 // ------------------------------------------------------------
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -34,12 +36,14 @@ $stmt = $pdo->prepare("
            pi.quantidade, pi.quantidade_produzida,
            pi.quantidade - pi.quantidade_produzida AS restante,
            prod.estoque AS produto_estoque,
+           COALESCE(NULLIF(ev.cor, ''), 'Sem cor definida') AS cor_nome, pi.produto_variante_id, pi.cor_variacao,
            {$sqlMontavel} AS produto_montavel,
            p.tipo, p.data_pedido, p.data_entrega_prometida, p.status, p.observacoes,
            c.nome AS cliente_nome, u.nome AS usuario_nome
     FROM pedido_itens pi
     JOIN pedidos p ON p.id = pi.pedido_id
     JOIN produtos prod ON prod.id = pi.produto_id
+    LEFT JOIN estoque_variantes ev ON ev.id = pi.produto_variante_id
     LEFT JOIN clientes c ON c.id = p.cliente_id
     LEFT JOIN usuarios u ON u.id = p.usuario_id
     WHERE " . implode(' AND ', $where) . "
@@ -59,6 +63,7 @@ foreach ($stmt->fetchAll() as $row) {
             'pedidos' => [],
             'proxima_entrega' => $row['data_entrega_prometida'], // linhas já vêm em ordem de entrega
             'por_data' => [],
+            'por_cor' => [],
             'itens' => [],
         ];
     }
@@ -70,6 +75,7 @@ foreach ($stmt->fetchAll() as $row) {
     if ($row['tipo'] === 'estoque') $g['restante_estoque'] += $restante;
     $g['pedidos'][$row['pedido_id']] = true;
     $g['por_data'][$data] = ($g['por_data'][$data] ?? 0) + $restante;
+    $g['por_cor'][$row['cor_nome']] = ($g['por_cor'][$row['cor_nome']] ?? 0) + $restante;
     $g['itens'][] = $row;
     unset($g);
 }
@@ -89,6 +95,11 @@ foreach ($produtos as $g) {
         $porData[] = ['data' => $data, 'quantidade' => $qtd];
     }
     $g['por_data'] = $porData;
+    $porCor = [];
+    foreach ($g['por_cor'] as $cor => $qtd) {
+        $porCor[] = ['cor' => $cor, 'quantidade' => $qtd];
+    }
+    $g['por_cor'] = $porCor;
     $lista[] = $g;
 }
 

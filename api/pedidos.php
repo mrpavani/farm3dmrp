@@ -15,7 +15,12 @@ $sqlProduzidoPor = "(SELECT GROUP_CONCAT(DISTINCT u2.nome ORDER BY u2.nome SEPAR
 // Estoque de produto pronto e quantas unidades dá para montar agora com as peças
 // em saldo (NULL = produto sem ficha técnica, impresso direto). Alimenta o aviso
 // "dá para montar" / "usar estoque" na lista de pedidos.
-$sqlDisponibilidade = "pr.estoque AS produto_estoque, " . sqlProdutoMontavel('pi.produto_id') . " AS produto_montavel";
+$sqlDisponibilidade = "pr.estoque AS produto_estoque, " . sqlProdutoMontavel('pi.produto_id') . " AS produto_montavel,
+    ev.cor AS cor_nome,
+    COALESCE((SELECT s.quantidade FROM estoque_saldos s WHERE s.variante_id = pi.produto_variante_id
+              AND s.local = 'reservado_pedido' AND CAST(s.referencia AS UNSIGNED) = pi.id), 0) AS reservado,
+    COALESCE((SELECT s.quantidade FROM estoque_saldos s WHERE s.variante_id = pi.produto_variante_id
+              AND s.local = 'livre' AND s.referencia = ''), 0) AS livre_da_cor";
 
 // Tipo do pedido: "venda" (cliente obrigatório) ou "estoque" (sem cliente).
 function tipoPedido(array $b): string {
@@ -131,10 +136,80 @@ function resolverVariacaoItemPadrao(PDO $pdo, int $produtoId, ?string $corVariac
     return [$corVariacao, $variacoesJson];
 }
 
+// cor_variacao e variacoes_json do corpo, com o padrão do cadastro quando não vier cor.
+function variacaoDoCorpo(PDO $pdo, int $produtoId, array $item): array {
+    $corVariacao = !empty($item['cor_variacao']) ? trim((string) $item['cor_variacao']) : null;
+    $variacoesJson = !empty($item['variacoes_json'])
+        ? (is_string($item['variacoes_json']) ? $item['variacoes_json'] : json_encode($item['variacoes_json'], JSON_UNESCAPED_UNICODE))
+        : null;
+    return resolverVariacaoItemPadrao($pdo, $produtoId, $corVariacao, $variacoesJson);
+}
+
+// Item novo: sempre sem nada pronto e sem reserva (a reserva é um clique).
+function inserirItemDoPedido(PDO $pdo, int $pedidoId, int $produtoId, int $qtd, ?string $corVariacao, ?string $variacoesJson): int {
+    $pdo->prepare("
+        INSERT INTO pedido_itens (pedido_id, produto_id, preco_unitario, cor_variacao, variacoes_json, quantidade, quantidade_estoque, quantidade_produzida)
+        VALUES (:pedido_id, :produto_id, :preco_unitario, :cor_variacao, :variacoes_json, :quantidade, 0, 0)
+    ")->execute([
+        'pedido_id' => $pedidoId,
+        'produto_id' => $produtoId,
+        'preco_unitario' => precoAtualProduto($pdo, $produtoId),
+        'cor_variacao' => $corVariacao,
+        'variacoes_json' => $variacoesJson,
+        'quantidade' => $qtd,
+    ]);
+    return (int) $pdo->lastInsertId();
+}
+
+// Variante (cor) do produto para o item: pelo id pedido, pelo texto da cor ou a única.
+// Sem cor que dê para resolver, fica na "Sem cor definida" até alguém escolher.
+function varianteParaItem(PDO $pdo, int $produtoId, array $item, ?string $corVariacao): int {
+    $pedida = (int) ($item['produto_variante_id'] ?? 0) ?: null;
+    try {
+        return resolverVarianteDoItem($pdo, $produtoId, $pedida, $corVariacao);
+    } catch (Exception $e) {
+        if ($pedida) throw $e;
+        return varianteDe($pdo, $produtoId, 0, '', true)['id'];
+    }
+}
+
+// Liga o item à variante e à receita: a receita própria do corpo (troca pontual),
+// senão a receita da cor, senão nenhuma.
+function vincularVarianteNoItem(PDO $pdo, int $itemId, int $produtoId, array $item, ?string $corVariacao): void {
+    $v = varianteParaItem($pdo, $produtoId, $item, $corVariacao);
+    $pdo->prepare('UPDATE pedido_itens SET produto_variante_id = :v WHERE id = :id')->execute(['v' => $v, 'id' => $itemId]);
+    $receita = $item['receita'] ?? null;
+    if (is_array($receita) && $receita) {
+        gravarReceitaDoItem($pdo, $itemId, $v, $receita);
+    } elseif (receitaDaCor($pdo, $v)) {
+        copiarReceitaParaItem($pdo, $itemId, $v);
+    } else {
+        $pdo->prepare('DELETE FROM pedido_item_receita WHERE pedido_item_id = :i')->execute(['i' => $itemId]);
+    }
+}
+
+// Campos de estoque de cada item: cor, reservado, livre da cor; produto_estoque passa a ser
+// o livre da cor do item e produto_montavel a capacidade pela receita da cor.
+function completarItensComEstoque(PDO $pdo, array &$itens): void {
+    $cap = [];
+    foreach ($itens as &$it) {
+        $it['reservado'] = (int) $it['reservado'];
+        $it['livre_da_cor'] = (int) $it['livre_da_cor'];
+        $it['cor_nome'] = ($it['cor_nome'] ?? '') !== '' ? $it['cor_nome'] : null;
+        $it['produto_estoque'] = $it['livre_da_cor'];
+        if ($it['produto_montavel'] !== null) {
+            $chave = $it['produto_id'] . ':' . (int) $it['produto_variante_id'];
+            $cap[$chave] ??= capacidadeMontagem($pdo, (int) $it['produto_id'], false, (int) $it['produto_variante_id'] ?: null)['capacidade'];
+            $it['produto_montavel'] = $cap[$chave];
+        }
+    }
+    unset($it);
+}
+
 // ------------------------------------------------------------
 // GET /api/pedidos.php
 //   ?data_de=YYYY-MM-DD&data_ate=YYYY-MM-DD  -> filtra por data_pedido
-//   ?status=aberto                            -> filtra por status
+//   ?status=aberto  (ou lista: aberto,em_producao) -> filtra por status
 //   ?tipo=venda|estoque                       -> filtra por tipo
 //   ?id=123                                   -> retorna 1 pedido com itens
 // ------------------------------------------------------------
@@ -158,11 +233,13 @@ if ($method === 'GET') {
             SELECT pi.*, pr.nome AS produto_nome, pr.foto AS produto_foto, {$sqlDisponibilidade}, {$sqlProduzidoPor}
             FROM pedido_itens pi
             JOIN produtos pr ON pr.id = pi.produto_id
+            LEFT JOIN estoque_variantes ev ON ev.id = pi.produto_variante_id
             WHERE pi.pedido_id = :id
             ORDER BY pi.id
         ");
         $itensStmt->execute(['id' => $_GET['id']]);
         $pedido['itens'] = $itensStmt->fetchAll();
+        completarItensComEstoque($pdo, $pedido['itens']);
         enriquecerPedidoComConsumo($pdo, $pedido);
 
         jsonResponse($pedido);
@@ -179,8 +256,14 @@ if ($method === 'GET') {
         $params['data_ate'] = $_GET['data_ate'];
     }
     if (!empty($_GET['status'])) {
-        $where[] = 'p.status = :status';
-        $params['status'] = $_GET['status'];
+        // Aceita lista: status=aberto,em_producao
+        $lista = array_values(array_filter(array_map('trim', explode(',', (string) $_GET['status']))));
+        $marcas = [];
+        foreach ($lista as $i => $st) {
+            $marcas[] = ":status$i";
+            $params["status$i"] = $st;
+        }
+        if ($marcas) $where[] = 'p.status IN (' . implode(', ', $marcas) . ')';
     }
     if (!empty($_GET['tipo'])) {
         $where[] = 'p.tipo = :tipo';
@@ -208,11 +291,13 @@ if ($method === 'GET') {
             SELECT pi.*, pr.nome AS produto_nome, pr.foto AS produto_foto, {$sqlDisponibilidade}, {$sqlProduzidoPor}
             FROM pedido_itens pi
             JOIN produtos pr ON pr.id = pi.produto_id
+            LEFT JOIN estoque_variantes ev ON ev.id = pi.produto_variante_id
             WHERE pi.pedido_id IN ($in)
             ORDER BY pi.id
         ");
         $itensStmt->execute($ids);
         $todosItens = $itensStmt->fetchAll();
+        completarItensComEstoque($pdo, $todosItens);
 
         $itensPorPedido = [];
         foreach ($todosItens as $item) {
@@ -237,8 +322,11 @@ if ($method === 'GET') {
 //   data_pedido: "2026-09-16",
 //   data_entrega_prometida: "2026-09-25",
 //   observacoes: "...",
-//   itens: [ {produto_id: 2, quantidade: 10}, {produto_id: 5, quantidade: 3} ]
+//   itens: [ {produto_id: 2, quantidade: 10, cor_variacao?, produto_variante_id?,
+//             receita?: [{peca_variante_id, quantidade}] }, ... ]
 // }
+// Regra do dono: criar pedido NUNCA reserva estoque. Quem reserva é o clique
+// em "Alocar estoque" (PATCH alocar_estoque_item / alocar_estoque_pedido).
 // ------------------------------------------------------------
 if ($method === 'POST') {
     $b = readJsonBody();
@@ -261,41 +349,17 @@ if ($method === 'POST') {
             'data_entrega_prometida' => $b['data_entrega_prometida'],
             'observacoes' => $b['observacoes'] ?? null,
         ]);
-        $pedidoId = $pdo->lastInsertId();
-
-        $itemStmt = $pdo->prepare("
-            INSERT INTO pedido_itens (pedido_id, produto_id, preco_unitario, cor_variacao, variacoes_json, quantidade, quantidade_estoque, quantidade_produzida)
-            VALUES (:pedido_id, :produto_id, :preco_unitario, :cor_variacao, :variacoes_json, :quantidade, :quantidade_estoque, :quantidade_produzida)
-        ");
-        $updEstoque = $pdo->prepare("UPDATE produtos SET estoque = estoque - :qtd WHERE id = :id");
+        $pedidoId = (int) $pdo->lastInsertId();
 
         foreach ($b['itens'] as $item) {
-            $qtd = (int) $item['quantidade'];
-            $qtdEstoque = 0;
-            $preco = precoAtualProduto($pdo, (int) $item['produto_id']);
-            $corVariacao = !empty($item['cor_variacao']) ? trim((string)$item['cor_variacao']) : null;
-            $variacoesJson = !empty($item['variacoes_json']) ? (is_string($item['variacoes_json']) ? $item['variacoes_json'] : json_encode($item['variacoes_json'], JSON_UNESCAPED_UNICODE)) : null;
-            [$corVariacao, $variacoesJson] = resolverVariacaoItemPadrao($pdo, (int)$item['produto_id'], $corVariacao, $variacoesJson);
-
-            if ($tipo === 'venda') {
-                // Alocação automática desativada: o estoque não será puxado automaticamente
-                // para o pedido na criação. O usuário alocará manualmente.
-            }
-
-            $itemStmt->execute([
-                'pedido_id' => $pedidoId,
-                'produto_id' => $item['produto_id'],
-                'preco_unitario' => $preco,
-                'cor_variacao' => $corVariacao,
-                'variacoes_json' => $variacoesJson,
-                'quantidade' => $qtd,
-                'quantidade_estoque' => $qtdEstoque,
-                'quantidade_produzida' => $qtdEstoque,
-            ]);
+            $produtoId = (int) $item['produto_id'];
+            [$corVariacao, $variacoesJson] = variacaoDoCorpo($pdo, $produtoId, $item);
+            $itemId = inserirItemDoPedido($pdo, $pedidoId, $produtoId, (int) $item['quantidade'], $corVariacao, $variacoesJson);
+            vincularVarianteNoItem($pdo, $itemId, $produtoId, $item, $corVariacao);
         }
 
         $pdo->commit();
-        jsonResponse(['id' => (int) $pedidoId, 'tipo' => $tipo], 201);
+        jsonResponse(['id' => $pedidoId, 'tipo' => $tipo], 201);
     } catch (Exception $e) {
         $pdo->rollBack();
         jsonError('Erro ao criar pedido: ' . $e->getMessage(), 400);
@@ -305,13 +369,15 @@ if ($method === 'POST') {
 // ------------------------------------------------------------
 // PUT /api/pedidos.php?id=123
 // Mesmo body do POST (o tipo do pedido não muda na edição). Nos itens:
-//   - com "id"  -> item existente (atualiza produto/quantidade)
+//   - com "id"  -> item existente (atualiza produto/quantidade/cor)
 //   - sem "id"  -> item novo
 //   - itens existentes que não vierem na lista são removidos
 // Regras:
 //   - pedidos entregues/cancelados não podem ser editados (reabra antes);
-//   - item com produção registrada não pode ser removido nem trocar de
-//     produto, e sua quantidade não pode ficar abaixo do já produzido.
+//   - item com unidades prontas não troca de produto nem de cor;
+//   - quantidade abaixo do pronto devolve o excedente ao livre;
+//   - item removido devolve a reserva ao livre (a produção fica no histórico);
+//   - editar NUNCA reserva estoque.
 // ------------------------------------------------------------
 if ($method === 'PUT') {
     $id = (int) ($_GET['id'] ?? 0);
@@ -352,37 +418,22 @@ if ($method === 'PUT') {
             $atuais[(int) $row['id']] = $row;
         }
 
-        $insStmt = $pdo->prepare("INSERT INTO pedido_itens (pedido_id, produto_id, preco_unitario, cor_variacao, variacoes_json, quantidade, quantidade_estoque, quantidade_produzida) VALUES (:pedido_id, :produto_id, :preco_unitario, :cor_variacao, :variacoes_json, :quantidade, :quantidade_estoque, :quantidade_produzida)");
         // Item que continua com o mesmo produto mantém o preço praticado.
         $updStmt = $pdo->prepare("UPDATE pedido_itens SET produto_id = :produto_id, cor_variacao = :cor_variacao, variacoes_json = :variacoes_json, quantidade = :quantidade WHERE id = :id");
         $updComPreco = $pdo->prepare("UPDATE pedido_itens SET produto_id = :produto_id, preco_unitario = :preco_unitario, cor_variacao = :cor_variacao, variacoes_json = :variacoes_json, quantidade = :quantidade WHERE id = :id");
-        $delStmt = $pdo->prepare("DELETE FROM pedido_itens WHERE id = :id");
 
-        $mantidos = [];
+        $itensFinais = [];   // [{id, quantidade}] de todos os que ficam (para aplicarEdicaoItens)
+        $revincular = [];    // itemId => [produtoId, item do corpo, corVariacao]
         foreach ($b['itens'] as $item) {
             $produtoId = (int) $item['produto_id'];
             $qtd = (int) $item['quantidade'];
             $itemId = (int) ($item['id'] ?? 0);
-            $corVariacao = !empty($item['cor_variacao']) ? trim((string)$item['cor_variacao']) : null;
-            $variacoesJson = !empty($item['variacoes_json']) ? (is_string($item['variacoes_json']) ? $item['variacoes_json'] : json_encode($item['variacoes_json'], JSON_UNESCAPED_UNICODE)) : null;
-            [$corVariacao, $variacoesJson] = resolverVariacaoItemPadrao($pdo, $produtoId, $corVariacao, $variacoesJson);
+            [$corVariacao, $variacoesJson] = variacaoDoCorpo($pdo, $produtoId, $item);
 
             if (!$itemId) {
-                $qtdEstoque = 0;
-                if ($pedido['tipo'] === 'venda') {
-                    // Alocação automática desativada: o estoque não será puxado automaticamente
-                    // ao adicionar novo item. O usuário alocará manualmente.
-                }
-                $insStmt->execute([
-                    'pedido_id' => $id,
-                    'produto_id' => $produtoId,
-                    'preco_unitario' => precoAtualProduto($pdo, $produtoId),
-                    'cor_variacao' => $corVariacao,
-                    'variacoes_json' => $variacoesJson,
-                    'quantidade' => $qtd,
-                    'quantidade_estoque' => $qtdEstoque,
-                    'quantidade_produzida' => $qtdEstoque
-                ]);
+                $novoId = inserirItemDoPedido($pdo, $id, $produtoId, $qtd, $corVariacao, $variacoesJson);
+                $itensFinais[] = ['id' => $novoId, 'quantidade' => $qtd];
+                $revincular[$novoId] = [$produtoId, $item, $corVariacao];
                 continue;
             }
             if (!isset($atuais[$itemId])) {
@@ -390,69 +441,43 @@ if ($method === 'PUT') {
             }
             $atual = $atuais[$itemId];
             $produzido = (int) $atual['quantidade_produzida'];
-            if ($produzido > 0 && $produtoId !== (int) $atual['produto_id']) {
+            $mudouProduto = $produtoId !== (int) $atual['produto_id'];
+            if ($produzido > 0 && $mudouProduto) {
                 throw new Exception("O item \"{$atual['produto_nome']}\" já tem produção registrada; o produto não pode ser trocado.");
             }
-            if ($qtd < $produzido) {
-                // A nova quantidade é menor que o total já produzido/reservado.
-                // Como o pedido ainda não foi entregue, as unidades excedentes são devolvidas ao estoque do produto acabado.
-                $devolver = $produzido - $qtd;
-                if ($devolver > 0) {
-                    $pdo->prepare("UPDATE produtos SET estoque = estoque + :dev WHERE id = :id")
-                        ->execute(['dev' => $devolver, 'id' => $atual['produto_id']]);
-                    $pdo->prepare("UPDATE pedido_itens SET quantidade_estoque = LEAST(quantidade_estoque, :qtd), quantidade_produzida = :qtd WHERE id = :id")
-                        ->execute(['qtd' => $qtd, 'id' => $itemId]);
-                    registrarMovimento($pdo, 'pedido_estorno', [
-                        'produto_id'     => (int) $atual['produto_id'],
-                        'pedido_item_id' => $itemId,
-                        'quantidade'     => $devolver,
-                        'usuario_id'     => $usuario['id'],
-                        'observacoes'    => "Quantidade reduzida no pedido #$id (excedente de {$devolver} un. devolvido ao estoque)",
-                    ]);
-                }
+            $varianteNova = $mudouProduto ? null : varianteParaItem($pdo, $produtoId, $item, $corVariacao);
+            $mudouVariante = $mudouProduto || $varianteNova !== (int) $atual['produto_variante_id'];
+            $temReceita = is_array($item['receita'] ?? null) && $item['receita'];
+            if ($produzido > 0 && ($mudouVariante || $temReceita)) {
+                throw new Exception("O item \"{$atual['produto_nome']}\" já tem unidades prontas: a cor só muda antes de produzir. Devolva as unidades ao livre primeiro.");
             }
-            // Trocou de produto: pega o preço do produto novo. Mesmo produto:
-            // preserva o preço praticado quando o pedido foi feito.
-            if ($produtoId !== (int) $atual['produto_id']) {
-                $updComPreco->execute([
-                    'produto_id' => $produtoId,
-                    'preco_unitario' => precoAtualProduto($pdo, $produtoId),
-                    'cor_variacao' => $corVariacao,
-                    'variacoes_json' => $variacoesJson,
-                    'quantidade' => $qtd,
-                    'id' => $itemId,
-                ]);
+
+            $dados = [
+                'produto_id' => $produtoId,
+                'cor_variacao' => $corVariacao,
+                'variacoes_json' => $variacoesJson,
+                'quantidade' => $qtd,
+                'id' => $itemId,
+            ];
+            if ($mudouProduto) {
+                $updComPreco->execute($dados + ['preco_unitario' => precoAtualProduto($pdo, $produtoId)]);
             } else {
-                $updStmt->execute([
-                    'produto_id' => $produtoId,
-                    'cor_variacao' => $corVariacao,
-                    'variacoes_json' => $variacoesJson,
-                    'quantidade' => $qtd,
-                    'id' => $itemId,
-                ]);
+                $updStmt->execute($dados);
             }
-            $mantidos[$itemId] = true;
+            if ($mudouVariante || $temReceita) {
+                // Mantém o texto da cor da receita própria quando a cor não mudou
+                $revincular[$itemId] = [$produtoId, $item, $corVariacao];
+            } elseif ($atual['cor_variacao'] !== null && $corVariacao !== $atual['cor_variacao']
+                && (int) $pdo->query("SELECT COUNT(*) FROM pedido_item_receita WHERE pedido_item_id = $itemId")->fetchColumn() > 0) {
+                atualizarVariacaoDoItem($pdo, $itemId);
+            }
+            $itensFinais[] = ['id' => $itemId, 'quantidade' => $qtd];
         }
 
-        foreach ($atuais as $itemId => $atual) {
-            if (isset($mantidos[$itemId])) continue;
-            
-            // O produto vinculado foi removido do pedido.
-            // Como o pedido não foi entregue, quaisquer unidades já produzidas ou reservadas
-            // são estornadas e retornam ao estoque físico de produtos acabados.
-            $totalEstornar = (int) $atual['quantidade_produzida'];
-            if ($totalEstornar > 0) {
-                $pdo->prepare("UPDATE produtos SET estoque = estoque + :dev WHERE id = :id")
-                    ->execute(['dev' => $totalEstornar, 'id' => $atual['produto_id']]);
-                registrarMovimento($pdo, 'pedido_estorno', [
-                    'produto_id'     => (int) $atual['produto_id'],
-                    'pedido_item_id' => $itemId,
-                    'quantidade'     => $totalEstornar,
-                    'usuario_id'     => $usuario['id'],
-                    'observacoes'    => "Item \"{$atual['produto_nome']}\" removido do pedido #$id (unidades produzidas devolvidas ao estoque)",
-                ]);
-            }
-            $delStmt->execute(['id' => $itemId]);
+        // Estoque da edição: reduções devolvem ao livre, removidos devolvem a reserva e saem.
+        aplicarEdicaoItens($pdo, $id, $itensFinais, $atuais, (int) $usuario['id']);
+        foreach ($revincular as $itemId => [$produtoId, $item, $corVariacao]) {
+            vincularVarianteNoItem($pdo, $itemId, $produtoId, $item, $corVariacao);
         }
 
         $status = recalcularStatusPedido($pdo, $id);
@@ -467,245 +492,86 @@ if ($method === 'PUT') {
 
 // ------------------------------------------------------------
 // PATCH /api/pedidos.php?id=123
-// Body: { acao: "entregar" | "cancelar" | "reabrir" | "alocar_estoque_item" | "desalocar_estoque_item" | "alocar_estoque_pedido" }
-//   entregar -> só pedidos "pronto" (tudo produzido)
-//   cancelar -> qualquer pedido que não esteja entregue
+// Body: { acao: ... }
+//   entregar -> só pedidos "pronto" (tudo produzido); dá baixa no reservado
+//   cancelar -> qualquer pedido que não esteja entregue; a reserva volta ao livre
 //   reabrir  -> pedidos entregues/cancelados voltam ao status de produção
-//   alocar_estoque_item -> vincula saldo de produtos.estoque a um pedido_item específico
-//   desalocar_estoque_item -> desvincula unidades alocadas e devolve a produtos.estoque
-//   alocar_estoque_pedido -> vincula todo o saldo de estoque disponível para os itens pendentes do pedido
+//   alocar_estoque_item {pedido_item_id, quantidade?} -> reserva do livre da cor do item
+//   desalocar_estoque_item {pedido_item_id, quantidade?} -> devolve ao livre o que veio do estoque
+//   alocar_estoque_pedido -> reserva do livre para todos os itens pendentes do pedido
+//   devolver_livre {pedido_item_id, quantidade, para_item_id?} -> tira da reserva; com
+//       para_item_id, transfere direto para o item de outro pedido (mesma cor)
+//   trocar_cor_item {pedido_item_id, de_variante_id, para_variante_id, quantidade?}
+//       -> troca a cor de uma peça só neste item (antes de produzir)
+// Todas devolvem {id, status, mensagem}.
 // ------------------------------------------------------------
 if ($method === 'PATCH') {
     $id = (int) ($_GET['id'] ?? 0);
     if (!$id) jsonError('Informe o id do pedido.');
     $b = readJsonBody();
     $acao = $b['acao'] ?? '';
+    $uid = (int) $usuario['id'];
 
     $pdo->beginTransaction();
     try {
-        $pedido = buscarPedidoParaAlterar($pdo, $id);
-        $atual = $pedido['status'];
+        buscarPedidoParaAlterar($pdo, $id);
         $msgRetorno = null;
+        $qtdPedida = isset($b['quantidade']) && (int) $b['quantidade'] > 0 ? (int) $b['quantidade'] : null;
+        $itemDestePedido = function () use ($pdo, $b, $id): int {
+            $itemId = (int) ($b['pedido_item_id'] ?? 0);
+            if (!$itemId) throw new Exception('Informe o item do pedido.');
+            $st = $pdo->prepare('SELECT COUNT(*) FROM pedido_itens WHERE id = :i AND pedido_id = :p');
+            $st->execute(['i' => $itemId, 'p' => $id]);
+            if (!(int) $st->fetchColumn()) throw new Exception('Item não encontrado neste pedido.');
+            return $itemId;
+        };
 
         switch ($acao) {
             case 'entregar':
-                if ($atual !== 'pronto') {
-                    throw new Exception('Só é possível marcar como entregue um pedido com toda a produção concluída (status "pronto").');
-                }
-                $novo = 'entregue';
-                $pdo->prepare("UPDATE pedidos SET status = 'entregue' WHERE id = :id")->execute(['id' => $id]);
+                entregarPedido($pdo, $id, $uid);
                 break;
             case 'cancelar':
-                if ($atual === 'entregue') throw new Exception('Pedido já entregue não pode ser cancelado. Reabra-o primeiro.');
-                if ($atual === 'cancelado') throw new Exception('O pedido já está cancelado.');
-                
-                // Return stock
-                $itensStmt = $pdo->prepare("SELECT id, produto_id, quantidade_estoque FROM pedido_itens WHERE pedido_id = :id AND quantidade_estoque > 0");
-                $itensStmt->execute(['id' => $id]);
-                $updEstoque = $pdo->prepare("UPDATE produtos SET estoque = estoque + :qtd WHERE id = :id");
-                $updItem = $pdo->prepare("UPDATE pedido_itens SET quantidade_estoque = 0, quantidade_produzida = quantidade_produzida - quantidade_estoque WHERE id = :id");
-                foreach ($itensStmt->fetchAll() as $it) {
-                    $updEstoque->execute(['qtd' => $it['quantidade_estoque'], 'id' => $it['produto_id']]);
-                    $updItem->execute(['id' => $it['id']]);
-                    registrarMovimento($pdo, 'pedido_estorno', [
-                        'produto_id'     => (int) $it['produto_id'],
-                        'pedido_item_id' => (int) $it['id'],
-                        'quantidade'     => (int) $it['quantidade_estoque'],
-                        'usuario_id'     => $usuario['id'],
-                        'observacoes'    => "Cancelamento do pedido #$id",
-                    ]);
-                }
-                
-                $novo = 'cancelado';
-                $pdo->prepare("UPDATE pedidos SET status = 'cancelado' WHERE id = :id")->execute(['id' => $id]);
+                cancelarPedido($pdo, $id, $uid);
                 break;
             case 'reabrir':
-                if (!in_array($atual, STATUS_FINAIS, true)) throw new Exception('Só pedidos entregues ou cancelados podem ser reabertos.');
-                $novo = recalcularStatusPedido($pdo, $id, true);
+                reabrirPedido($pdo, $id, $uid);
                 break;
             case 'alocar_estoque_item':
-                if (in_array($atual, STATUS_FINAIS, true)) {
-                    throw new Exception("Pedido {$atual} não pode receber estoque. Reabra-o primeiro.");
-                }
-                $itemId = (int) ($b['pedido_item_id'] ?? 0);
-                if (!$itemId) throw new Exception('Informe o item do pedido.');
-
-                $stmtItem = $pdo->prepare("
-                    SELECT pi.*, pr.nome AS produto_nome, pr.estoque AS produto_estoque
-                    FROM pedido_itens pi
-                    JOIN produtos pr ON pr.id = pi.produto_id
-                    WHERE pi.id = :item_id AND pi.pedido_id = :pedido_id
-                    FOR UPDATE
-                ");
-                $stmtItem->execute(['item_id' => $itemId, 'pedido_id' => $id]);
-                $item = $stmtItem->fetch();
-                if (!$item) throw new Exception('Item não encontrado neste pedido.');
-
-                $restante = (int) $item['quantidade'] - (int) $item['quantidade_produzida'];
-                if ($restante <= 0) {
-                    throw new Exception("O item \"{$item['produto_nome']}\" já está com a quantidade totalmente atendida.");
-                }
-
-                $disp = max(0, (int) $item['produto_estoque']);
-                if ($disp <= 0) {
-                    throw new Exception("Não há saldo disponível em estoque de \"{$item['produto_nome']}\" para vincular.");
-                }
-
-                $desejada = isset($b['quantidade']) && (int) $b['quantidade'] > 0 ? (int) $b['quantidade'] : $restante;
-                $qtdAlocar = min($desejada, $restante, $disp);
-
-                if ($qtdAlocar <= 0) {
-                    throw new Exception('Quantidade a vincular deve ser no mínimo 1.');
-                }
-
-                // 1. Baixa do estoque físico de produtos acabados
-                $pdo->prepare("UPDATE produtos SET estoque = estoque - :qtd WHERE id = :id")
-                    ->execute(['qtd' => $qtdAlocar, 'id' => $item['produto_id']]);
-
-                // 2. Incrementa quantidade_estoque e quantidade_produzida no item do pedido
-                $pdo->prepare("
-                    UPDATE pedido_itens
-                    SET quantidade_estoque = quantidade_estoque + :qtd,
-                        quantidade_produzida = quantidade_produzida + :qtd
-                    WHERE id = :id
-                ")->execute(['qtd' => $qtdAlocar, 'id' => $itemId]);
-
-                $novoEstoque = $disp - $qtdAlocar;
-
-                // 3. Registra movimentação no livro razão de estoque
-                registrarMovimento($pdo, 'pedido_atendido', [
-                    'produto_id'     => (int) $item['produto_id'],
-                    'pedido_item_id' => $itemId,
-                    'quantidade'     => -$qtdAlocar,
-                    'saldo_depois'   => $novoEstoque,
-                    'usuario_id'     => $usuario['id'],
-                    'observacoes'    => "Estoque vinculado ao pedido #$id ({$qtdAlocar} un. de \"{$item['produto_nome']}\")",
-                ]);
-
-                $novo = recalcularStatusPedido($pdo, $id);
-                $msgRetorno = "{$qtdAlocar} un. de \"{$item['produto_nome']}\" vinculada(s) do estoque com sucesso!";
+                $msgRetorno = alocarParaItem($pdo, $itemDestePedido(), $qtdPedida, $uid)['mensagem'];
                 break;
             case 'desalocar_estoque_item':
-                if (in_array($atual, STATUS_FINAIS, true)) {
-                    throw new Exception("Pedido {$atual} não pode ter estoque alterado.");
-                }
-                $itemId = (int) ($b['pedido_item_id'] ?? 0);
-                if (!$itemId) throw new Exception('Informe o item do pedido.');
-
-                $stmtItem = $pdo->prepare("
-                    SELECT pi.*, pr.nome AS produto_nome, pr.estoque AS produto_estoque
-                    FROM pedido_itens pi
-                    JOIN produtos pr ON pr.id = pi.produto_id
-                    WHERE pi.id = :item_id AND pi.pedido_id = :pedido_id
-                    FOR UPDATE
-                ");
-                $stmtItem->execute(['item_id' => $itemId, 'pedido_id' => $id]);
-                $item = $stmtItem->fetch();
-                if (!$item) throw new Exception('Item não encontrado neste pedido.');
-
-                $qtdEstoqueItem = (int) $item['quantidade_estoque'];
-                if ($qtdEstoqueItem <= 0) {
-                    throw new Exception("Este item não possui unidades alocadas do estoque para devolver.");
-                }
-
-                $desejada = isset($b['quantidade']) && (int) $b['quantidade'] > 0 ? (int) $b['quantidade'] : $qtdEstoqueItem;
-                $qtdDesalocar = min($desejada, $qtdEstoqueItem);
-
-                // 1. Devolve ao estoque físico
-                $pdo->prepare("UPDATE produtos SET estoque = estoque + :qtd WHERE id = :id")
-                    ->execute(['qtd' => $qtdDesalocar, 'id' => $item['produto_id']]);
-
-                // 2. Reduz quantidade_estoque e quantidade_produzida
-                $pdo->prepare("
-                    UPDATE pedido_itens
-                    SET quantidade_estoque = quantidade_estoque - :qtd,
-                        quantidade_produzida = GREATEST(0, quantidade_produzida - :qtd)
-                    WHERE id = :id
-                ")->execute(['qtd' => $qtdDesalocar, 'id' => $itemId]);
-
-                $novoEstoque = (int)$item['produto_estoque'] + $qtdDesalocar;
-
-                // 3. Registra estorno no livro de movimentos
-                registrarMovimento($pdo, 'pedido_estorno', [
-                    'produto_id'     => (int) $item['produto_id'],
-                    'pedido_item_id' => $itemId,
-                    'quantidade'     => $qtdDesalocar,
-                    'saldo_depois'   => $novoEstoque,
-                    'usuario_id'     => $usuario['id'],
-                    'observacoes'    => "Desvinculação de estoque do pedido #$id ({$qtdDesalocar} un. devolvida(s) ao estoque)",
-                ]);
-
-                $novo = recalcularStatusPedido($pdo, $id);
-                $msgRetorno = "{$qtdDesalocar} un. de \"{$item['produto_nome']}\" devolvida(s) ao estoque!";
+                $msgRetorno = desalocarDoItem($pdo, $itemDestePedido(), $qtdPedida, $uid)['mensagem'];
                 break;
             case 'alocar_estoque_pedido':
-                if (in_array($atual, STATUS_FINAIS, true)) {
-                    throw new Exception("Pedido {$atual} não pode receber estoque. Reabra-o primeiro.");
+                $msgRetorno = alocarParaPedido($pdo, $id, $uid)['mensagem'];
+                break;
+            case 'devolver_livre':
+                $itemId = $itemDestePedido();
+                $q = (int) ($b['quantidade'] ?? 0);
+                $paraItem = (int) ($b['para_item_id'] ?? 0) ?: null;
+                devolverAoLivre($pdo, $itemId, $q, $uid, $paraItem);
+                if ($paraItem) {
+                    $destino = (int) $pdo->query('SELECT pedido_id FROM pedido_itens WHERE id = ' . $paraItem)->fetchColumn();
+                    $msgRetorno = "$q un. transferida(s) para o pedido #$destino.";
+                } else {
+                    $msgRetorno = "$q un. devolvida(s) ao estoque livre.";
                 }
-
-                $stmtItens = $pdo->prepare("
-                    SELECT pi.*, pr.nome AS produto_nome, pr.estoque AS produto_estoque
-                    FROM pedido_itens pi
-                    JOIN produtos pr ON pr.id = pi.produto_id
-                    WHERE pi.pedido_id = :pedido_id
-                    ORDER BY pi.id ASC
-                    FOR UPDATE
-                ");
-                $stmtItens->execute(['pedido_id' => $id]);
-                $itens = $stmtItens->fetchAll();
-
-                $totalAlocado = 0;
-                $detalhes = [];
-
-                foreach ($itens as $item) {
-                    $restante = (int) $item['quantidade'] - (int) $item['quantidade_produzida'];
-                    if ($restante <= 0) continue;
-
-                    // Re-consulta saldo atualizado do produto
-                    $stmtEst = $pdo->prepare("SELECT estoque FROM produtos WHERE id = :id FOR UPDATE");
-                    $stmtEst->execute(['id' => $item['produto_id']]);
-                    $disp = max(0, (int) $stmtEst->fetchColumn());
-                    if ($disp <= 0) continue;
-
-                    $qtdAlocar = min($restante, $disp);
-                    if ($qtdAlocar <= 0) continue;
-
-                    $pdo->prepare("UPDATE produtos SET estoque = estoque - :qtd WHERE id = :id")
-                        ->execute(['qtd' => $qtdAlocar, 'id' => $item['produto_id']]);
-
-                    $pdo->prepare("
-                        UPDATE pedido_itens
-                        SET quantidade_estoque = quantidade_estoque + :qtd,
-                            quantidade_produzida = quantidade_produzida + :qtd
-                        WHERE id = :id
-                    ")->execute(['qtd' => $qtdAlocar, 'id' => $item['id']]);
-
-                    $novoEst = $disp - $qtdAlocar;
-
-                    registrarMovimento($pdo, 'pedido_atendido', [
-                        'produto_id'     => (int) $item['produto_id'],
-                        'pedido_item_id' => (int) $item['id'],
-                        'quantidade'     => -$qtdAlocar,
-                        'saldo_depois'   => $novoEst,
-                        'usuario_id'     => $usuario['id'],
-                        'observacoes'    => "Alocação de estoque no pedido #$id ({$qtdAlocar} un. de \"{$item['produto_nome']}\")",
-                    ]);
-
-                    $totalAlocado += $qtdAlocar;
-                    $detalhes[] = "{$qtdAlocar} un. de {$item['produto_nome']}";
-                }
-
-                if ($totalAlocado <= 0) {
-                    throw new Exception("Não há saldo em estoque disponível para atender os itens pendentes deste pedido.");
-                }
-
-                $novo = recalcularStatusPedido($pdo, $id);
-                $msgRetorno = "Total de {$totalAlocado} un. vinculada(s) do estoque ao pedido #" . $id . " (" . implode(', ', $detalhes) . ").";
+                break;
+            case 'trocar_cor_item':
+                $itemId = $itemDestePedido();
+                $de = (int) ($b['de_variante_id'] ?? 0);
+                $para = (int) ($b['para_variante_id'] ?? 0);
+                if (!$de || !$para) throw new Exception('Informe a cor de origem e a cor nova.');
+                trocarVarianteNoItem($pdo, $itemId, $de, $para, $qtdPedida, $uid);
+                $nomeDe = varianteSalva($pdo, $de)['nome'] ?? 'a cor antiga';
+                $nomePara = varianteSalva($pdo, $para)['nome'] ?? 'a cor nova';
+                $msgRetorno = "Neste pedido, $nomeDe foi trocado por $nomePara.";
                 break;
             default:
-                throw new Exception('Ação inválida. Use entregar, cancelar, reabrir, alocar_estoque_item, desalocar_estoque_item ou alocar_estoque_pedido.');
+                throw new Exception('Ação inválida. Use entregar, cancelar, reabrir, alocar_estoque_item, desalocar_estoque_item, alocar_estoque_pedido, devolver_livre ou trocar_cor_item.');
         }
 
+        $novo = (string) $pdo->query('SELECT status FROM pedidos WHERE id = ' . $id)->fetchColumn();
         $pdo->commit();
         jsonResponse(['id' => $id, 'status' => $novo, 'mensagem' => $msgRetorno]);
     } catch (Exception $e) {
@@ -718,6 +584,7 @@ if ($method === 'PATCH') {
 // DELETE /api/pedidos.php?id=123
 // Só exclui pedidos sem nenhuma produção registrada (para não apagar o
 // histórico usado nos relatórios). Pedidos com produção devem ser cancelados.
+// O que estava reservado para o pedido volta ao livre.
 // ------------------------------------------------------------
 if ($method === 'DELETE') {
     $id = (int) ($_GET['id'] ?? 0);
@@ -726,36 +593,7 @@ if ($method === 'DELETE') {
     $pdo->beginTransaction();
     try {
         buscarPedidoParaAlterar($pdo, $id);
-
-        $prodStmt = $pdo->prepare("
-            SELECT COUNT(*) FROM producoes pr
-            JOIN pedido_itens pi ON pi.id = pr.pedido_item_id
-            WHERE pi.pedido_id = :id
-        ");
-        $prodStmt->execute(['id' => $id]);
-        if ((int) $prodStmt->fetchColumn() > 0) {
-            throw new Exception('Este pedido já tem produção registrada e não pode ser excluído. Use "Cancelar".');
-        }
-
-        // Devolve ao estoque o que o pedido tinha reservado na criação.
-        // Sem isso o produto pronto sumia junto com o pedido (o "cancelar"
-        // já devolvia; o "excluir" não).
-        $itensStmt = $pdo->prepare("SELECT produto_id, quantidade_estoque FROM pedido_itens WHERE pedido_id = :id AND quantidade_estoque > 0");
-        $itensStmt->execute(['id' => $id]);
-        $devolve = $pdo->prepare("UPDATE produtos SET estoque = estoque + :qtd WHERE id = :id");
-        foreach ($itensStmt->fetchAll() as $it) {
-            $devolve->execute(['qtd' => $it['quantidade_estoque'], 'id' => $it['produto_id']]);
-            registrarMovimento($pdo, 'pedido_estorno', [
-                'produto_id'  => (int) $it['produto_id'],
-                'quantidade'  => (int) $it['quantidade_estoque'],
-                'usuario_id'  => $usuario['id'],
-                'observacoes' => "Exclusão do pedido #$id",
-            ]);
-        }
-
-        // pedido_itens é removido em cascata (ON DELETE CASCADE)
-        $pdo->prepare("DELETE FROM pedidos WHERE id = :id")->execute(['id' => $id]);
-
+        excluirPedido($pdo, $id, (int) $usuario['id']);
         $pdo->commit();
         jsonResponse(['ok' => true]);
     } catch (Exception $e) {

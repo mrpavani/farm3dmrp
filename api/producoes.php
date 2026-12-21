@@ -124,10 +124,12 @@ if ($method === 'POST') {
         }
 
         $pdo->prepare("
-            INSERT INTO producoes (pedido_item_id, data_producao, quantidade, usuario_id, observacoes)
-            VALUES (:pedido_item_id, :data_producao, :quantidade, :usuario_id, :observacoes)
+            INSERT INTO producoes (pedido_item_id, produto_id, pedido_id, data_producao, quantidade, usuario_id, observacoes)
+            VALUES (:pedido_item_id, :produto_id, :pedido_id, :data_producao, :quantidade, :usuario_id, :observacoes)
         ")->execute([
             'pedido_item_id' => $b['pedido_item_id'],
+            'produto_id' => $produtoId,
+            'pedido_id' => (int) $item['pedido_id'],
             'data_producao' => $b['data_producao'],
             'quantidade' => $qtd,
             'usuario_id' => $usuario['id'],
