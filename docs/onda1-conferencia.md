@@ -14,7 +14,7 @@
 | ID | Como conferi | Resultado | Observação |
 |---|---|---|---|
 | AUT-01 Entrar com login e senha | roteiro: login com senha certa abre sessão e grava ultimo_acesso | OK |  |
-| AUT-02 "Lembrar de mim" | roteiro: lembrar de mim dá cookie com validade | Defeito antigo | Cookie de 30 dias sai certo, mas `fazerLogin` chama `ini_set(session.gc_maxlifetime)` com a sessão já aberta: o PHP ignora e avisa no log. O servidor pode apagar a sessão antes dos 30 dias. Já era assim antes da onda (auth.php sem mudança nessa parte). Decisão do dono pendente. |
+| AUT-02 "Lembrar de mim" | roteiro: lembrar de mim dá cookie com validade | Corrigido em 8beff4a (sai com a onda 2) | Cookie de 30 dias sai certo, mas `fazerLogin` chama `ini_set(session.gc_maxlifetime)` com a sessão já aberta: o PHP ignora e avisa no log. O servidor pode apagar a sessão antes dos 30 dias. Já era assim antes da onda (auth.php sem mudança nessa parte). Dono decidiu corrigir já e publicar com a onda 2; teste tests/sessao_lembrar_test.php. |
 | AUT-03 Freio contra adivinhação | roteiro: senha errada espera ≥0,4 s e não abre sessão; usuário inativo é barrado | OK |  |
 | AUT-04 Atualização automática do hash da senha | roteiro: hash fraco é atualizado no login | OK |  |
 | AUT-05 Volta para a página pedida depois do login | roteiro: volta para página interna; destino externo é ignorado | OK |  |
