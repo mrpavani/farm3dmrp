@@ -2,8 +2,15 @@
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/estoque_base.php';
 
+// "Lembrar de mim" vale 30 dias.
+const DURACAO_SESSAO_LEMBRAR = 2592000;
+
 // Sessão com cookie protegido (não acessível por JS, não enviado por outros sites em POST)
 if (session_status() === PHP_SESSION_NONE) {
+    // O servidor guarda a sessão pelo mesmo prazo do "Lembrar de mim". Precisa vir antes do
+    // session_start e valer em toda requisição: a limpeza de sessões velhas roda em qualquer uma.
+    // Sem "lembrar", o cookie continua acabando ao fechar o navegador.
+    ini_set('session.gc_maxlifetime', (string) DURACAO_SESSAO_LEMBRAR);
     session_set_cookie_params([
         'lifetime' => 0,
         'path' => '/',
@@ -83,13 +90,14 @@ function exigirAdminApi(): array {
 }
 
 function fazerLogin(array $usuario, bool $lembrar = false): void {
-    if ($lembrar) {
-        ini_set('session.gc_maxlifetime', 2592000);
-    }
     session_regenerate_id(true);
     if ($lembrar) {
+        // Mesmas proteções do cookie normal (HttpOnly, SameSite=Lax), valendo 30 dias.
         $p = session_get_cookie_params();
-        setcookie(session_name(), session_id(), time() + 2592000, $p['path'], $p['domain'], $p['secure'], $p['httponly']);
+        setcookie(session_name(), session_id(), [
+            'expires' => time() + DURACAO_SESSAO_LEMBRAR, 'path' => $p['path'], 'domain' => $p['domain'],
+            'secure' => $p['secure'], 'httponly' => true, 'samesite' => 'Lax',
+        ]);
     }
     $_SESSION['usuario_id'] = (int) $usuario['id'];
     getDB()->prepare("UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = :id")
