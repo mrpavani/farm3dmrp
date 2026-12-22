@@ -319,4 +319,28 @@ caso('rotas: lista, proposta, contar e inventário pela API', function () use ($
     }
 });
 
+caso('Contei tudo: produto e peças numa chamada só, e um erro desfaz tudo', function () use ($pdo) {
+    $c = cenario($pdo);
+    salvarDaProposta($pdo, $c['placa']);
+    $rosa = varianteDe($pdo, $c['placa'], 0, 'Rosa')['id'];
+    $verm = varianteDe($pdo, $c['placa'], $c['pParaf'], 'Vermelho')['id'];
+    $srv = servidorDeTeste($pdo);
+    try {
+        $r = pedeApi($srv, 'POST', 'api/cores.php', ['acao' => 'contar', 'contagens' => [
+            ['variante_id' => $rosa, 'quantidade' => 3], ['variante_id' => $verm, 'quantidade' => 99]]]);
+        igual(400, $r['status'], 'mais do que há numa peça recusa tudo');
+        igual(0, saldo($pdo, $rosa, 'livre'));
+        $r = pedeApi($srv, 'POST', 'api/cores.php', ['acao' => 'contar', 'contagens' => [
+            ['variante_id' => $rosa, 'quantidade' => 3], ['variante_id' => $verm, 'quantidade' => 10]]]);
+        igual(200, $r['status'], $r['texto']);
+        igual([3, 10, 0, 0], [saldo($pdo, $rosa, 'livre'), saldo($pdo, $verm, 'livre'),
+            saldo($pdo, $c['semCorProd'] ?? varianteDe($pdo, $c['placa'], 0, '', true)['id'], 'livre'), saldo($pdo, $c['semCorParaf'], 'livre')]);
+        semFalhas($pdo);
+    } finally {
+        ($srv['parar'])();
+    }
+    $js = file_get_contents(RAIZ_FARM . '/assets/js/cores.js');
+    verdadeiro(str_contains($js, 'data-contei-tudo') && str_contains($js, 'conteiTudo'), 'tela tem o botão Contei tudo');
+});
+
 fim();

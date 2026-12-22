@@ -257,7 +257,32 @@
         const intro = pendencias('contagem') && P.variantes.some(v => v.cor)
             ? `Escreva quantas unidades há de cada cor e toque em Contei. Elas saem de “${SEM_COR}” e passam para a cor.`
             : 'Nada falta contar. Para acertar uma quantidade, use Inventário.';
-        return `<p class="cores-intro">${intro}</p>${html}`;
+        // Um botão para gravar todas as linhas pendentes de uma vez (o servidor grava tudo ou nada)
+        const pendentes = blocosPendentes().length;
+        const tudo = pendentes > 1
+            ? `<div class="cores-acoes"><button type="button" class="primario" data-contei-tudo="1">Contei tudo (${pendentes} partes)</button></div>`
+            : '';
+        return `<p class="cores-intro">${intro}</p>${tudo}${html}`;
+    }
+
+    // Partes (produto montado e peças) que ainda têm unidades em "Sem cor definida" e já têm cor
+    function blocosPendentes() {
+        return [0, ...F.pecas.map(pc => pc.peca_id)].filter(pid => {
+            const vs = P.variantes.filter(v => v.peca_id === pid);
+            return vs.some(v => v.cor) && (vs.find(v => !v.cor)?.livre || 0) > 0;
+        });
+    }
+
+    async function conteiTudo() {
+        const pids = blocosPendentes();
+        const ids = P.variantes.filter(v => v.cor && pids.includes(v.peca_id)).map(v => v.variante_id);
+        const contagens = ids.map(id => ({ variante_id: id, quantidade: parseInt(digitado[id], 10) || 0 })).filter(c => c.quantidade > 0);
+        if (!contagens.length) return App.toast('Escreva quantas unidades há de cada cor.', 'erro');
+        await App.api('api/cores.php', 'POST', { acao: 'contar', contagens });
+        ids.forEach(id => delete digitado[id]);
+        const total = contagens.reduce((s, c) => s + c.quantidade, 0);
+        App.toast(`Contagem gravada: ${App.fmtInt.format(total)} unidade(s) passaram para as cores.`);
+        await recarregar();
     }
 
     function linhaContagem(v, comCampo, nome = v.cor) {
@@ -507,6 +532,7 @@
         else if ('sair' in d) sair();
         else if (d.mais) acrescentar(d.mais);
         else if (d.tirar) tirar(d.tirar);
+        else if (d.conteiTudo !== undefined) rodar(b, conteiTudo);
         else if (d.contei !== undefined) rodar(b, () => contei(Number(d.contei)));
         else if (d.inventario) inventario(Number(d.inventario));
         else if (d.definir) rodar(b, () => definir(Number(d.definir)));
