@@ -138,6 +138,10 @@ try {
         verdadeiro(str_contains($r['texto'], 'assets/js/feira.js?v='), 'script com versão');
         $js = pedeApi($srv, 'GET', 'assets/js/feira.js')['texto'];
         foreach (["acao: 'levar'", "acao: 'devolver'", 'Vão contar como vendidas'] as $t) verdadeiro(str_contains($js, $t), $t);
+        // Clique duplo não pode levar o dobro: o botão fica desligado durante o envio e religa no finally.
+        verdadeiro((bool) preg_match('/async function levar\(\)\s*\{(.*?)\n    \}/s', $js, $l), 'função levar');
+        verdadeiro(str_contains($l[1] ?? '', 'botao.disabled = true') && (bool) preg_match('/finally\s*\{[^}]*botao\.disabled = false/s', $l[1] ?? ''), 'Levar fica desligado durante o envio');
+        verdadeiro(str_contains($l[1] ?? '', 'if (botao.disabled) return'), 'segundo clique ignorado');
     });
 
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {

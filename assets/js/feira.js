@@ -51,16 +51,21 @@
     }
 
     async function levar() {
+        const botao = $('feiLevar');
+        if (botao.disabled) return;
         const itens = [...document.querySelectorAll('.fei-item')]
             .map(el => ({ variante_id: Number(el.querySelector('.fei-variante').value), qtd: el.querySelector('.fei-qtd').value.trim() }))
             .filter(i => i.variante_id);
         if (!itens.length) return App.toast('Escolha pelo menos um item para levar.', 'erro');
+        botao.disabled = true;
         try {
             const r = await App.api('api/feira.php', 'POST', { acao: 'levar', data: $('feiData').value, nome: $('feiNome').value, itens });
             App.toast(`Levado para a feira: ${App.fmtInt.format(r.levados)} unidade(s).`);
             await carregar();
         } catch (e) {
             App.toast(e.message, 'erro');
+        } finally {
+            botao.disabled = false;
         }
     }
 
