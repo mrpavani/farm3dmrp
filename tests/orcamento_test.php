@@ -1,0 +1,97 @@
+<?php
+// Orçamento rápido e apurado: só calcula, nunca grava.
+require __DIR__ . '/apoio.php';
+usarCodigoDoFarm();
+require_once RAIZ_FARM . '/includes/db.php';
+require_once RAIZ_FARM . '/includes/estoque.php';
+require_once RAIZ_FARM . '/includes/orcamento.php';
+
+$pdo = bancoDeTeste();
+recriaBanco($pdo);
+$pdo->exec('DELETE FROM filamento_saldos');
+inserir($pdo, 'filamento_saldos', ['cor' => 'Branco', 'material' => 'PLA', 'custo_medio_g' => 0.0667, 'custo_estimado' => 0]);
+inserir($pdo, 'filamento_saldos', ['cor' => 'Vermelho', 'material' => 'PLA', 'custo_medio_g' => 0.0799, 'custo_estimado' => 0]);
+inserir($pdo, 'filamento_saldos', ['cor' => 'Azul', 'material' => 'PLA', 'custo_medio_g' => 0.09, 'custo_estimado' => 1]);
+
+function entrada(array $mudar = []): array {
+    return $mudar + [
+        'quantidade' => 200,
+        'linhas' => [['cor' => 'Branco', 'material' => null, 'gramas' => 30], ['cor' => 'Vermelho', 'material' => null, 'gramas' => 15]],
+        'tempo_segundos_1un' => 4800, 'margem_pct' => 100, 'taxa_pct' => 0,
+        'embalagem' => 0.5, 'outros' => 0, 'valor_hora' => 0,
+    ];
+}
+function perto(float $esperado, float $obtido, float $tol, string $msg): void {
+    verdadeiro(abs($esperado - $obtido) <= $tol + 1e-9, "$msg: esperado $esperado, veio $obtido");
+}
+function erroDe(callable $fn): string {
+    try { $fn(); } catch (InvalidArgumentException $e) { return $e->getMessage(); }
+    return '(sem erro)';
+}
+
+caso('medio geral ignora estimados', function () use ($pdo) {
+    igual(0.0733, round(precoMedioGeralG($pdo), 4));
+});
+
+caso('exemplo do desenho', function () use ($pdo) {
+    $r = calcularOrcamento($pdo, entrada());
+    igual(3.20, $r['apurado']['filamento_1un']);
+    igual(3.70, $r['apurado']['custo_1un']);
+    perto(7.405, $r['apurado']['preco_1un'], 0.01, 'preço 1 un.');
+    perto($r['apurado']['preco_1un'] * 200, $r['apurado']['preco_total'], 0.001, 'total');
+    igual(3.30, $r['rapido']['filamento_1un']);
+    igual(1.33, $r['horas_1un']);
+    igual(266.67, $r['horas_total']);
+    igual(73.3, $r['preco_medio_geral_kg']);
+    igual(45.0, $r['gramas_1un']);
+});
+
+caso('taxa por dentro', function () use ($pdo) {
+    $r = calcularOrcamento($pdo, entrada(['taxa_pct' => 4.99]));
+    igual(7.79, $r['apurado']['preco_1un']);
+    igual(1558.0, $r['apurado']['preco_total']);
+    igual(739.9, $r['apurado']['custo_total']);
+    perto(740.36, $r['apurado']['lucro_total'], 0.02, 'lucro');
+});
+
+caso('valor por hora', function () use ($pdo) {
+    $a = calcularOrcamento($pdo, entrada(['tempo_segundos_1un' => 3600]));
+    $b = calcularOrcamento($pdo, entrada(['tempo_segundos_1un' => 3600, 'valor_hora' => 2.0]));
+    perto(2.0, $b['apurado']['custo_1un'] - $a['apurado']['custo_1un'], 0.001, 'hora soma 2,00');
+});
+
+caso('cor normalizada', function () use ($pdo) {
+    $r = calcularOrcamento($pdo, entrada(['linhas' => [['cor' => ' vermelho ', 'gramas' => 10]]]));
+    igual(79.9, $r['linhas'][0]['preco_kg']);
+    igual(false, $r['linhas'][0]['estimado']);
+});
+
+caso('cor sem preco', function () use ($pdo) {
+    $r = calcularOrcamento($pdo, entrada(['linhas' => [['cor' => 'Dourado', 'gramas' => 10], ['cor' => '', 'gramas' => 10], ['cor' => 'Azul', 'gramas' => 10]]]));
+    foreach ($r['linhas'] as $i => $l) {
+        igual(73.3, $l['preco_kg'], "linha $i");
+        igual(true, $l['estimado'], "linha $i");
+    }
+});
+
+caso('taxa invalida', function () use ($pdo) {
+    igual('A taxa precisa ser menor que 100%.', erroDe(fn() => calcularOrcamento($pdo, entrada(['taxa_pct' => 100]))));
+    igual('A taxa não pode ser negativa.', erroDe(fn() => calcularOrcamento($pdo, entrada(['taxa_pct' => -1]))));
+});
+
+caso('entrada invalida', function () use ($pdo) {
+    igual('A quantidade vai de 1 a 100000.', erroDe(fn() => calcularOrcamento($pdo, entrada(['quantidade' => 0]))));
+    igual('A quantidade vai de 1 a 100000.', erroDe(fn() => calcularOrcamento($pdo, entrada(['quantidade' => 100001]))));
+    igual('Gramas inválidos na linha 1.', erroDe(fn() => calcularOrcamento($pdo, entrada(['linhas' => [['cor' => 'Branco', 'gramas' => 'abc']]]))));
+    igual('A margem não pode ser negativa.', erroDe(fn() => calcularOrcamento($pdo, entrada(['margem_pct' => -10]))));
+    igual('O valor de embalagem não pode ser negativo.', erroDe(fn() => calcularOrcamento($pdo, entrada(['embalagem' => -1]))));
+});
+
+caso('nao grava nada', function () use ($pdo) {
+    $conta = fn() => array_map(fn($t) => (int) $pdo->query("SELECT COUNT(*) FROM $t")->fetchColumn(), ['filamento_saldos', 'filamento_movimentacoes', 'movimentos_estoque']);
+    $antes = $conta();
+    for ($i = 0; $i < 3; $i++) calcularOrcamento($pdo, entrada());
+    igual($antes, $conta());
+});
+
+fim();
