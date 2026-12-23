@@ -125,8 +125,10 @@ function proximoInicio(DateTimeImmutable $t, int $ini, int $fim): DateTimeImmuta
 function repartir(array $pedidos, array $impressoras, DateTimeImmutable $agora, string $inicio, string $fim): array {
     $ini = minutosDoHorario($inicio);
     $fimM = minutosDoHorario($fim);
-    usort($pedidos, fn($a, $b) => [$a['tipo'] === 'estoque' ? 1 : 0, $a['entrega'] === null ? 1 : 0, (string) $a['entrega'], $a['criado'], $a['pedido_id']]
-        <=> [$b['tipo'] === 'estoque' ? 1 : 0, $b['entrega'] === null ? 1 : 0, (string) $b['entrega'], $b['criado'], $b['pedido_id']]);
+    // Na mesma data, o pedido simulado fica depois dos reais (eles já foram prometidos).
+    $chave = fn($p) => [$p['tipo'] === 'estoque' ? 1 : 0, $p['entrega'] === null ? 1 : 0, (string) $p['entrega'],
+        $p['tipo'] === 'simulacao' ? 1 : 0, $p['criado'], $p['pedido_id']];
+    usort($pedidos, fn($a, $b) => $chave($a) <=> $chave($b));
 
     $imps = [];
     foreach (array_values($impressoras) as $i) {

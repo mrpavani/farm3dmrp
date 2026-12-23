@@ -93,6 +93,12 @@ caso('ordem: entrega mais cedo, depois sem data, estoque por último', function 
     igual([2, 1, 4, 3], array_column($r['impressoras'][0]['fila'], 'pedido_id'));
 });
 
+caso('pedido simulado na mesma data fica depois dos pedidos reais', function () use ($agora) {
+    $sim = ['pedido_id' => 0, 'titulo' => 'Sim', 'tipo' => 'simulacao', 'entrega' => '2026-12-29', 'criado' => '2026-12-01', 'trabalhos' => [trab('S', 3600)]];
+    $r = repartir([$sim, ped(5, '2026-12-29', [trab('A', 3600)])], [imp(1, 'X', 1.0)], $agora, '08:00', '22:00');
+    igual([5, 0], array_column($r['impressoras'][0]['fila'], 'pedido_id'));
+});
+
 caso('só cabe em: vai para a permitida; permitida desligada = não cabe', function () use ($agora) {
     $r = repartir([ped(1, '2026-12-30', [trab('A', 3600, [2]), trab('B', 3600, [9])])], [imp(1, 'X', 0.5), imp(2, 'Y', 1.0)], $agora, '08:00', '22:00');
     igual('A', $r['impressoras'][1]['fila'][0]['peca']);
