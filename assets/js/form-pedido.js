@@ -799,7 +799,7 @@ window.FormPedido = (() => {
             $('pedAddItem').disabled = true;
             if ($('pedAddItemAbaixo')) $('pedAddItemAbaixo').disabled = true;
         }
-        App.modal.abrir('modalPedido', estoque ? '#pedItens input' : '#pedCliente');
+        App.modal.abrir('modalPedido', estoque ? '#pedItens [data-role="quantidade"]' : '#pedCliente');
     }
 
     async function salvar(ev) {

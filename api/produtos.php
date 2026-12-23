@@ -430,7 +430,14 @@ if ($method === 'POST') {
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
                     ->execute(['cf' => $custoFilCalculado, 'ct' => $custoTotalAtual, 'pr' => $precoAtual, 'id' => $novoId]);
+                $custoGravado = true;
             }
+        }
+        // Sem recálculo acima (filamento digitado à mão): o custo_total também é o completo.
+        if (empty($custoGravado)) {
+            $cfDigitado = (float) $d['custo_filamento'];
+            $pdo->prepare('UPDATE produtos SET custo_total = :ct WHERE id = :id')
+                ->execute(['ct' => calcularCustoProduto($pdo, $novoId, $cfDigitado > 0 ? $cfDigitado : null)['custo'], 'id' => $novoId]);
         }
 
         $pdo->commit();
@@ -742,6 +749,8 @@ if ($method === 'PUT') {
                     retirarPecaDaFicha($pdo, (int) $pRem, (string) $nomes->fetchColumn());
                 }
                 $inP = implode(',', array_fill(0, count($removerPecas), '?'));
+                $pdo->prepare("DELETE FROM impressao_limites WHERE produto_id = ? AND peca_id IN ($inP)")
+                    ->execute(array_merge([$id], array_values($removerPecas)));
                 $pdo->prepare("DELETE FROM produto_pecas WHERE produto_id = ? AND id IN ($inP)")
                     ->execute(array_merge([$id], array_values($removerPecas)));
             }
@@ -806,7 +815,14 @@ if ($method === 'PUT') {
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
                     ->execute(['cf' => $custoFilCalculado, 'ct' => $custoTotalAtual, 'pr' => $precoAtual, 'id' => $id]);
+                $custoGravado = true;
             }
+        }
+        // Sem recálculo acima (filamento digitado à mão): o custo_total também é o completo.
+        if (empty($custoGravado)) {
+            $cfDigitado = (float) $d['custo_filamento'];
+            $pdo->prepare('UPDATE produtos SET custo_total = :ct WHERE id = :id')
+                ->execute(['ct' => calcularCustoProduto($pdo, $id, $cfDigitado > 0 ? $cfDigitado : null)['custo'], 'id' => $id]);
         }
 
         $pdo->commit();

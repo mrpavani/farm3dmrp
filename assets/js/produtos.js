@@ -144,6 +144,22 @@ function parseTempoParaSegundos(str) {
 
 // Variáveis do modal exclusivo de custos e precificação
 let precoManualCadastrado = false;
+// Onda 2: a ficha sugere o preço online com a mesma conta do servidor
+// (custo completo = (filamento + máquina + mão de obra + embalagem + outros) x (1 + falhas); online = custo x (1 + margem) / (1 - taxa do MP)).
+let ctxPrecoFicha = { taxa_mp_pct: 4.99, margem_falhas_pct: 5, maquina: null, mao_de_obra: 0, custo_hora_max: 0 };
+async function carregarContextoPrecoNovo() {
+    try {
+        const cfg = await App.api('api/configuracoes.php');
+        const ativas = (cfg.impressoras || []).filter(i => Number(i.ativa) === 1);
+        ctxPrecoFicha = {
+            taxa_mp_pct: Number(cfg.parametros?.taxa_mp_pct ?? 4.99),
+            margem_falhas_pct: Number(cfg.parametros?.margem_falhas_pct ?? 5),
+            maquina: null, mao_de_obra: 0,
+            custo_hora_max: ativas.reduce((m, i) => Math.max(m, Number(i.custo_hora) || 0), 0),
+        };
+        if (!editandoId) recalcularFormacaoPreco(false);
+    } catch (_) {}
+}
 let custoFilManual = false;
 let mapaCustosPorCor = {};
 
@@ -209,9 +225,13 @@ function recalcularFormacaoPreco(forcarAtualizarPreco = false) {
     const margemLida = parseFloat($('prodMargemLucro')?.value);
     const margem = Number.isFinite(margemLida) ? margemLida : 100;
 
-    const custoTotal = round2(custoFil + valorEmb + valorOutros);
-    const valorMargem = round2(custoTotal * (margem / 100));
-    const precoSugerido = round2(custoTotal + valorMargem);
+    const maquina = ctxPrecoFicha.maquina !== null
+        ? ctxPrecoFicha.maquina
+        : (parseTempoParaSegundos($('prodTempo')?.value || '') / 3600) * ctxPrecoFicha.custo_hora_max;
+    const base = custoFil + maquina + (Number(ctxPrecoFicha.mao_de_obra) || 0) + valorEmb + valorOutros;
+    const custoTotal = round2(base * (1 + ctxPrecoFicha.margem_falhas_pct / 100));
+    const taxa = Math.min(ctxPrecoFicha.taxa_mp_pct, 99) / 100;
+    const precoSugerido = round2(custoTotal * (1 + margem / 100) / (1 - taxa));
 
     if ($('prodResumoRapidoFil')) $('prodResumoRapidoFil').textContent = App.moeda(custoFil);
     if ($('prodResumoRapidoTotal')) $('prodResumoRapidoTotal').textContent = App.moeda(custoTotal);
@@ -795,6 +815,8 @@ function atualizarPecaModalProduto(pidx, campo, valor) {
 async function abrirModal(p = null) {
     editandoId = p ? p.id : null;
     precoManualCadastrado = (p && p.preco !== null && Number(p.preco) > 0);
+    ctxPrecoFicha = { ...ctxPrecoFicha, maquina: p ? 0 : null, mao_de_obra: 0 };
+    if (!p) carregarContextoPrecoNovo();
     custoFilManual = (p && p.custo_filamento !== null && Number(p.custo_filamento) > 0 && !(Number(p.peso_gramas) > 50 && Number(p.custo_filamento) < 1.0));
 
     $('formProduto').reset();
@@ -863,6 +885,15 @@ async function abrirModal(p = null) {
             const detalhe = await App.api(`api/produtos.php?id=${p.id}`);
             if (detalhe) {
                 prepararAjusteEstoque(p.id, detalhe);
+                if (detalhe.parametros && detalhe.custos) {
+                    ctxPrecoFicha = {
+                        taxa_mp_pct: Number(detalhe.parametros.taxa_mp_pct),
+                        margem_falhas_pct: Number(detalhe.parametros.margem_falhas_pct),
+                        maquina: Number(detalhe.custos.maquina) || 0,
+                        mao_de_obra: Number(detalhe.custos.mao_de_obra) || 0,
+                        custo_hora_max: 0,
+                    };
+                }
                 if (detalhe.tem_pecas && detalhe.pecas && detalhe.pecas.length > 0) {
                     modalProdPecas = detalhe.pecas.map(pec => ({
                         peca_id: pec.id,

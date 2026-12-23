@@ -178,6 +178,13 @@ try {
         $js = pedeApi($srv, 'GET', 'assets/js/form-pedido.js')['texto'];
         verdadeiro(str_contains($js, 'preco_unitario'), 'manda preco_unitario');
         verdadeiro((bool) preg_match('/<input[^>]*data-role="preco"/', $js), 'campo de preço é um input');
+        verdadeiro(!str_contains($js, "'#pedItens input'"), 'ordem de estoque abre com o cursor na quantidade, não no preço');
+    });
+
+    caso('ficha do produto sugere o preço online, a mesma conta do servidor', function () use ($srv) {
+        $js = pedeApi($srv, 'GET', 'assets/js/produtos.js')['texto'];
+        verdadeiro(!str_contains($js, 'custoTotal * (margem / 100)'), 'sem a conta antiga custo x margem');
+        foreach (['taxa_mp_pct', 'margem_falhas_pct', 'api/configuracoes.php'] as $t) verdadeiro(str_contains($js, $t), $t);
     });
 
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {

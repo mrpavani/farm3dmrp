@@ -139,8 +139,10 @@ function salvarLimitesDoProduto(PDO $pdo, int $produtoId, array $mapa): void {
         }
     }
     emTransacao($pdo, function () use ($pdo, $produtoId, $linhas) {
-        $pdo->prepare('DELETE FROM impressao_limites WHERE produto_id = :p')->execute(['p' => $produtoId]);
-        $ins = $pdo->prepare('INSERT INTO impressao_limites (produto_id, peca_id, impressora_id) VALUES (:p, :peca, :imp)');
+        // A janela só mostra impressoras ativas: limites em impressora desativada ficam guardados.
+        $pdo->prepare('DELETE il FROM impressao_limites il JOIN impressoras i ON i.id = il.impressora_id
+                       WHERE il.produto_id = :p AND i.ativa = 1')->execute(['p' => $produtoId]);
+        $ins = $pdo->prepare('INSERT IGNORE INTO impressao_limites (produto_id, peca_id, impressora_id) VALUES (:p, :peca, :imp)');
         foreach ($linhas as [$peca, $imp]) $ins->execute(['p' => $produtoId, 'peca' => $peca, 'imp' => $imp]);
     });
 }

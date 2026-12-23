@@ -4,6 +4,7 @@ require __DIR__ . '/apoio.php';
 usarCodigoDoFarm();
 require_once RAIZ_FARM . '/includes/db.php';
 require_once RAIZ_FARM . '/includes/reservas.php';
+require_once RAIZ_FARM . '/includes/custos.php';
 
 $pdo = bancoDeTeste();
 recriaBanco($pdo);
@@ -111,6 +112,65 @@ try {
         igual(5, saldo($pdo, $v, 'livre'));
         igual('40.00', linhaProduto($pdo, $id)['preco'], 'preço manual mantido');
         igual('23.10', linhaProduto($pdo, $id)['custo_total'], 'custo completo gravado');
+    });
+
+    // Revisão final: achados do revisor
+    caso('limite em impressora desativada sobrevive a salvar a janela', function () use ($pdo, $srv, $IMP) {
+        $id = vaso($pdo);
+        inserir($pdo, 'impressao_limites', ['produto_id' => $id, 'peca_id' => 0, 'impressora_id' => $IMP['A1 mini']]);
+        $r = pedeApi($srv, 'PUT', "api/produtos.php?id=$id&apenas_custos=1", corpoCustos(['limites' => new stdClass()]));
+        igual(200, $r['status'], $r['texto']);
+        igual([$IMP['A1 mini']], array_map('intval', $pdo->query("SELECT impressora_id FROM impressao_limites WHERE produto_id = $id")->fetchAll(PDO::FETCH_COLUMN)));
+    });
+
+    $kit = function () use ($pdo): array {
+        $id = criaProduto($pdo, ['nome' => 'Kit ' . bin2hex(random_bytes(2)), 'tipo' => 'composto', 'margem_lucro' => 100, 'preco' => 40,
+            'tem_embalagem' => 1, 'valor_embalagem' => 2.00, 'tempo_producao_segundos' => 7200]);
+        $a = criaPeca($pdo, $id, ['nome' => 'Base', 'peso_gramas' => 60, 'tempo_producao_segundos' => 3600, 'cores' => [['cor' => 'Branco', 'peso_gramas' => 60]]]);
+        $b = criaPeca($pdo, $id, ['nome' => 'Tampa', 'peso_gramas' => 40, 'tempo_producao_segundos' => 3600, 'cores' => [['cor' => 'Branco', 'peso_gramas' => 40]]]);
+        return [$id, $a, $b];
+    };
+    $itensDaFicha = function (array $srv, int $id, ?array $so = null): array {
+        $ficha = pedeApi($srv, 'GET', "api/produtos_composicao.php?produto_pai_id=$id")['json'];
+        $itens = [];
+        foreach ($ficha['pecas'] as $p) {
+            if ($so !== null && !in_array((int) $p['peca_id'], $so, true)) continue;
+            $itens[] = ['peca_id' => (int) $p['peca_id'], 'nome' => $p['nome'], 'quantidade' => (int) ($p['quantidade'] ?? 1), 'peso_gramas' => $p['peso_gramas'],
+                'tempo_producao_segundos' => (int) $p['tempo_producao_segundos'],
+                'cores' => array_map(fn($c) => ['cor_id' => (int) $c['cor_id'], 'cor' => $c['cor'], 'peso_gramas' => $c['peso_gramas']], $p['cores'])];
+        }
+        return $itens;
+    };
+
+    caso('salvar as peças grava o custo completo', function () use ($pdo, $srv, $kit, $itensDaFicha) {
+        [$id] = $kit();
+        $r = pedeApi($srv, 'POST', "api/produtos_composicao.php?produto_pai_id=$id", ['itens' => $itensDaFicha($srv, $id)]);
+        igual(200, $r['status'], $r['texto']);
+        $g = pedeApi($srv, 'GET', "api/produtos.php?id=$id")['json'];
+        verdadeiro((float) $g['custos']['maquina'] > 0, 'tem máquina no custo');
+        igual(number_format((float) $g['custos']['custo'], 2, '.', ''), linhaProduto($pdo, $id)['custo_total'], 'custo_total = custo completo');
+        igual('40.00', linhaProduto($pdo, $id)['preco'], 'preço mantido');
+    });
+
+    caso('apagar a peça apaga os limites dela', function () use ($pdo, $srv, $kit, $itensDaFicha, $IMP) {
+        [$id, $a, $b] = $kit();
+        inserir($pdo, 'impressao_limites', ['produto_id' => $id, 'peca_id' => $b, 'impressora_id' => $IMP['A2L']]);
+        $r = pedeApi($srv, 'POST', "api/produtos_composicao.php?produto_pai_id=$id", ['itens' => $itensDaFicha($srv, $id, [$a])]);
+        igual(200, $r['status'], $r['texto']);
+        igual(0, (int) $pdo->query("SELECT COUNT(*) FROM impressao_limites WHERE produto_id = $id AND peca_id = $b")->fetchColumn());
+    });
+
+    caso('edição completa com filamento digitado grava o custo completo', function () use ($pdo, $srv) {
+        $id = criaProduto($pdo, ['nome' => 'Manual ' . bin2hex(random_bytes(2)), 'tempo_producao_segundos' => 7200, 'margem_lucro' => 100,
+            'preco' => 40, 'custo_filamento' => 10, 'peso_gramas' => 100]);
+        $g = pedeApi($srv, 'GET', "api/produtos.php?id=$id")['json'];
+        $corpo = array_intersect_key($g, array_flip(['nome', 'tipo', 'descricao', 'preco', 'peso_gramas', 'tempo_producao_segundos', 'margem_lucro', 'ativo', 'valor_embalagem', 'valor_outros', 'tem_embalagem']));
+        $r = pedeApi($srv, 'PUT', "api/produtos.php?id=$id", ['preco_manual' => 1, 'custo_manual' => 1, 'custo_filamento' => 10, 'estoque' => 0] + $corpo);
+        igual(200, $r['status'], $r['texto']);
+        $esperado = calcularCustoProduto($pdo, $id, 10.0)['custo'];
+        verdadeiro($esperado > 10.5, 'custo completo maior que o filamento');
+        igual(number_format($esperado, 2, '.', ''), linhaProduto($pdo, $id)['custo_total']);
+        igual('40.00', linhaProduto($pdo, $id)['preco']);
     });
 } finally {
     ($srv['parar'])();

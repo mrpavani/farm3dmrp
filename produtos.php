@@ -218,7 +218,7 @@ require __DIR__ . '/includes/header.php';
                         </div>
                         <div style="display:flex;flex-direction:column;gap:6px;flex:1.8;min-width:240px;">
                             <div id="resumoRapidoCustos" style="font-size:12px;color:var(--text-2);line-height:1.4;">
-                                Custo Filamento: <b id="prodResumoRapidoFil">R$ 0,00</b> · Custo Base: <b id="prodResumoRapidoTotal">R$ 0,00</b> · Margem: <b id="prodResumoRapidoMargem">100%</b>
+                                Custo Filamento: <b id="prodResumoRapidoFil">R$ 0,00</b> · Custo (com máquina, mão de obra e falhas): <b id="prodResumoRapidoTotal">R$ 0,00</b> · Margem: <b id="prodResumoRapidoMargem">100%</b>
                             </div>
                             <button type="button" id="btnAbrirCustosDoProduto" class="secundario pequeno" style="align-self:flex-start;display:inline-flex;align-items:center;gap:6px;font-weight:600;">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg>

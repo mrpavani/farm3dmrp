@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/estoque.php';
 require_once __DIR__ . '/../includes/ficha.php';
+require_once __DIR__ . '/../includes/custos.php';
 $usuario = exigirLoginApi();
 $pdo = getDB();
 $method = $_SERVER['REQUEST_METHOD'];
@@ -496,6 +497,8 @@ if ($method === 'POST') {
             foreach ($stmtSaldoRemovido->fetchAll() as $r) {
                 retirarPecaDaFicha($pdo, (int) $r['id'], $r['nome']);
             }
+            $pdo->prepare("DELETE FROM impressao_limites WHERE produto_id = ? AND peca_id IN ($in)")
+                ->execute(array_merge([$paiId], array_values($pecasRemovidas)));
             $pdo->prepare("DELETE FROM produto_pecas WHERE produto_id = ? AND id IN ($in)")
                 ->execute(array_merge([$paiId], array_values($pecasRemovidas)));
         }
@@ -536,12 +539,15 @@ if ($method === 'POST') {
                 $vEmb = (float)($pAtual['valor_embalagem'] ?? 0);
                 $vOut = (float)($pAtual['valor_outros'] ?? 0);
                 $marg = $pAtual['margem_lucro'] === null ? 100.0 : (float) $pAtual['margem_lucro'];
-                $cTotal = round($custoFil + $vEmb + $vOut, 2);
+                // Onda 2: custo completo (filamento + máquina + mão de obra + embalagem + outros + falhas)
+                $custosNovos = calcularCustoProduto($pdo, $paiId, $custoFil);
+                $cTotal = $custosNovos['custo'];
                 $precoAntigo = (float)($pAtual['preco'] ?? 0);
                 $precoNovo = $precoAntigo;
                 // Opção 1A do dono: mexer nas peças atualiza o custo, nunca o preço já definido.
                 if ($precoAntigo <= 0) {
-                    $precoNovo = round($cTotal * (1 + ($marg / 100)), 2);
+                    $revPct = $pdo->query('SELECT revenda_pct FROM produtos WHERE id = ' . (int) $paiId)->fetchColumn();
+                    $precoNovo = precosSugeridos($custosNovos, $marg, $revPct !== null && $revPct !== false ? (float) $revPct : null, parametrosCusto($pdo))['online'];
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
                     ->execute(['cf' => $custoFil, 'ct' => $cTotal, 'pr' => $precoNovo, 'id' => $paiId]);
