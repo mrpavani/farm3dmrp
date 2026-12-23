@@ -21,4 +21,7 @@ try {
     jsonError('Método não permitido.', 405);
 } catch (InvalidArgumentException $e) {
     jsonError($e->getMessage());
+} catch (Throwable $e) {
+    error_log('orcamento: ' . $e->getMessage());
+    jsonError('Não consegui calcular agora. Tente de novo.', 500);
 }

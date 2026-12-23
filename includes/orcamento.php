@@ -12,10 +12,12 @@ function precoMedioGeralG(PDO $pdo): float {
 }
 
 function orcNumero($v, string $erro): float {
-    if (is_int($v) || is_float($v)) return (float) $v;
-    if (is_string($v) && is_numeric(trim($v))) return (float) trim($v);
     if ($v === null || $v === '') return 0.0;
-    throw new InvalidArgumentException($erro);
+    if (is_int($v) || is_float($v)) $n = (float) $v;
+    elseif (is_string($v) && is_numeric(trim($v))) $n = (float) trim($v);
+    else throw new InvalidArgumentException($erro);
+    if (!is_finite($n)) throw new InvalidArgumentException($erro);
+    return $n;
 }
 
 function calcularOrcamento(PDO $pdo, array $e): array {
@@ -28,9 +30,16 @@ function calcularOrcamento(PDO $pdo, array $e): array {
     $linhasIn = is_array($e['linhas'] ?? null) ? array_values($e['linhas']) : [];
     $linhas = [];
     foreach ($linhasIn as $i => $l) {
+        if (!is_array($l)) throw new InvalidArgumentException('Linha ' . ($i + 1) . ' inválida.');
+        $cor = $l['cor'] ?? '';
+        $mat = $l['material'] ?? null;
+        if (!is_scalar($cor) || ($mat !== null && !is_scalar($mat))) {
+            throw new InvalidArgumentException('Linha ' . ($i + 1) . ' inválida.');
+        }
         $g = orcNumero($l['gramas'] ?? null, 'Gramas inválidos na linha ' . ($i + 1) . '.');
         if ($g < 0) throw new InvalidArgumentException('Gramas inválidos na linha ' . ($i + 1) . '.');
-        $linhas[] = ['cor' => trim((string) ($l['cor'] ?? '')), 'material' => $l['material'] ?? null, 'gramas' => $g];
+        $mat = trim((string) $mat);
+        $linhas[] = ['cor' => trim((string) $cor), 'material' => $mat === '' ? null : $mat, 'gramas' => $g];
     }
     $margem = orcNumero($e['margem_pct'] ?? 100, 'Margem inválida.');
     if ($margem < 0) throw new InvalidArgumentException('A margem não pode ser negativa.');
@@ -109,5 +118,6 @@ function dadosDoProdutoParaOrcamento(PDO $pdo, int $id): array {
         'embalagem' => (int) $p['tem_embalagem'] ? (float) $p['valor_embalagem'] : 0.0,
         'outros' => (float) ($p['valor_outros'] ?? 0),
         'margem_pct' => $p['margem_lucro'] === null ? 100.0 : (float) $p['margem_lucro'],
+        'cores_sao_opcoes' => (bool) ($c['cores_sao_opcoes'] ?? false),
     ];
 }

@@ -9,6 +9,7 @@
     ];
     let nomeProduto = '';
     let ultimo = null;
+    let entradaDoUltimo = '';
     let espera = null;
     let pedido = 0;
 
@@ -16,13 +17,15 @@
     const numero = v => {
         let t = String(v ?? '').trim();
         if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); // "1.234,5" -> "1234.5"
+        else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); // "1.000" -> "1000"
         if (t === '') return 0;
         return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
     };
+    window.OrcamentoNumero = numero;
     const br = n => String(n).replace('.', ',');
 
-    function linhaHtml(l = { cor: '', gramas: '' }) {
-        return `<div class="orc-linha">
+    function linhaHtml(l = { cor: '', gramas: '', material: '' }) {
+        return `<div class="orc-linha" data-material="${App.esc(l.material || '')}">
             <input type="text" class="orc-cor" list="orcCores" placeholder="Cor (vazio = média geral)" aria-label="Cor" value="${App.esc(l.cor)}">
             <input type="text" class="orc-gramas" inputmode="decimal" placeholder="Gramas" aria-label="Gramas" value="${App.esc(l.gramas === '' ? '' : br(l.gramas))}">
             <span class="orc-aviso sub-linha"></span>
@@ -35,7 +38,7 @@
 
     function entrada() {
         const linhas = [...document.querySelectorAll('.orc-linha')]
-            .map(el => ({ cor: el.querySelector('.orc-cor').value.trim(), material: null, gramas: numero(el.querySelector('.orc-gramas').value) }))
+            .map(el => ({ cor: el.querySelector('.orc-cor').value.trim(), material: el.dataset.material || null, gramas: numero(el.querySelector('.orc-gramas').value) }))
             .filter(l => l.cor !== '' || l.gramas !== 0);
         const h = numero($('orcHoras').value), m = numero($('orcMin').value);
         return {
@@ -98,7 +101,7 @@
             const l = r.linhas[i];
             el.querySelector('.orc-aviso').textContent = !l ? '' : (l.estimado
                 ? 'sem preço cadastrado, usei a média geral'
-                : `${App.moeda(l.preco_kg)}/kg`);
+                : `${l.material ? App.esc(l.material) + ' · ' : ''}${App.moeda(l.preco_kg)}/kg`);
         });
         $('orcResultado').innerHTML = `
             <div class="orc-colunas">${coluna('Rápido (média geral)', r.rapido)}${coluna('Apurado (por cor)', r.apurado)}</div>
@@ -108,10 +111,12 @@
 
     async function calcular() {
         const n = ++pedido;
+        const e = entrada();
         try {
-            const r = await App.api('api/orcamento.php', 'POST', entrada());
+            const r = await App.api('api/orcamento.php', 'POST', e);
             if (n !== pedido) return;
             $('msg').innerHTML = '';
+            entradaDoUltimo = JSON.stringify(e);
             mostrar(r);
         } catch (e) {
             if (n !== pedido) return;
@@ -119,7 +124,6 @@
         }
     }
     function agendar() {
-        guardarPrefs();
         marcarAtalho();
         clearTimeout(espera);
         espera = setTimeout(calcular, 300);
@@ -136,6 +140,7 @@
             $('orcEmbalagem').value = br(p.embalagem);
             $('orcOutros').value = br(p.outros);
             $('orcMargem').value = br(p.margem_pct);
+            if (p.cores_sao_opcoes) App.toast('Este produto tem cores alternativas: usei a primeira. Troque a cor se precisar.');
             agendar();
         } catch (e) {
             App.toast(e.message, 'erro');
@@ -158,7 +163,12 @@
         }
     }
 
-    document.addEventListener('input', e => { if (e.target.closest('.orc-entrada') && e.target.id !== 'orcProduto') agendar(); });
+    const PREFS = ['orcMargem', 'orcTaxa', 'orcEmbalagem', 'orcOutros', 'orcHora'];
+    document.addEventListener('input', e => {
+        if (!e.target.closest('.orc-entrada') || e.target.id === 'orcProduto') return;
+        if (PREFS.includes(e.target.id)) guardarPrefs();
+        agendar();
+    });
     document.addEventListener('change', e => { if (e.target.id === 'orcProduto') escolherProduto(e.target.value); });
     document.addEventListener('click', async e => {
         const b = e.target.closest('button');
@@ -169,8 +179,12 @@
             if (!document.querySelector('.orc-linha')) porLinhas([]);
             return agendar();
         }
-        if (b.dataset.taxa !== undefined) { $('orcTaxa').value = br(Number(b.dataset.taxa)); return agendar(); }
+        if (b.dataset.taxa !== undefined) { $('orcTaxa').value = br(Number(b.dataset.taxa)); guardarPrefs(); return agendar(); }
         if (b.id === 'orcCopiar' && ultimo) {
+            if (JSON.stringify(entrada()) !== entradaDoUltimo) {
+                App.toast('O orçamento mudou e ainda não foi recalculado. Confira os números e copie de novo.', 'erro');
+                return calcular();
+            }
             const t = textoDoResumo(ultimo, nomeProduto);
             try { await navigator.clipboard.writeText(t); App.toast('Resumo copiado.'); }
             catch (err) { window.prompt('Copie o resumo:', t); }

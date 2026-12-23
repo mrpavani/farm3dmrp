@@ -87,6 +87,36 @@ caso('entrada invalida', function () use ($pdo) {
     igual('O valor de embalagem não pode ser negativo.', erroDe(fn() => calcularOrcamento($pdo, entrada(['embalagem' => -1]))));
 });
 
+caso('material da linha', function () use ($pdo) {
+    inserir($pdo, 'filamento_saldos', ['cor' => 'Preto', 'material' => 'PETG', 'custo_medio_g' => 0.12]);
+    inserir($pdo, 'filamento_saldos', ['cor' => 'Preto', 'material' => 'PLA', 'custo_medio_g' => 0.07]);
+    $r = calcularOrcamento($pdo, entrada(['linhas' => [['cor' => 'Preto', 'material' => 'PETG', 'gramas' => 10]]]));
+    igual(120.0, $r['linhas'][0]['preco_kg']);
+    igual('PETG', $r['linhas'][0]['material']);
+    $pdo->exec("DELETE FROM filamento_saldos WHERE cor = 'Preto'");
+});
+
+caso('numero absurdo', function () use ($pdo) {
+    igual('Gramas inválidos na linha 1.', erroDe(fn() => calcularOrcamento($pdo, entrada(['linhas' => [['cor' => 'Branco', 'gramas' => '1e400']]]))));
+    igual('Margem inválida.', erroDe(fn() => calcularOrcamento($pdo, entrada(['margem_pct' => '1e400']))));
+});
+
+caso('linha malformada', function () use ($pdo) {
+    igual('Linha 1 inválida.', erroDe(fn() => calcularOrcamento($pdo, entrada(['linhas' => ['abc']]))));
+});
+
+caso('numero da tela', function () {
+    $js = RAIZ_FARM . '/assets/js/orcamento.js';
+    $prog = 'process.on("unhandledRejection",()=>{});global.window={};global.document={addEventListener(){},getElementById(){return null}};'
+        . 'try{require(' . json_encode($js) . ')}catch(e){}'
+        . 'const n=window.OrcamentoNumero;console.log(JSON.stringify([n("1.000"),n("1.234,5"),n("1,5"),n("1.5"),n("abc"),n(""),n("12.345.678")]))';
+    $arq = tempnam(sys_get_temp_dir(), 'orc') . '.js';
+    file_put_contents($arq, $prog);
+    $saida = trim((string) shell_exec('node ' . escapeshellarg($arq) . ' 2>&1'));
+    @unlink($arq);
+    igual('[1000,1234.5,1.5,1.5,"abc",0,12345678]', $saida);
+});
+
 caso('nao grava nada', function () use ($pdo) {
     $conta = fn() => array_map(fn($t) => (int) $pdo->query("SELECT COUNT(*) FROM $t")->fetchColumn(), ['filamento_saldos', 'filamento_movimentacoes', 'movimentos_estoque']);
     $antes = $conta();
@@ -99,6 +129,11 @@ $comPecas = criaProduto($pdo, ['nome' => 'Placa Orç', 'tipo' => 'composto', 'te
 criaPeca($pdo, $comPecas, ['nome' => 'Placa', 'quantidade' => 1, 'peso_gramas' => 20, 'tempo_producao_segundos' => 600,
     'cores' => [['cor' => 'Rosa', 'peso_gramas' => 20]]]);
 $semPecas = criaProduto($pdo, ['nome' => 'Vazio Orç', 'peso_gramas' => 0]);
+$opcoes = criaProduto($pdo, ['nome' => 'Chaveiro Orç', 'tipo' => 'simples', 'peso_gramas' => 10, 'modo_cores' => 'variantes']);
+inserir($pdo, 'produto_cores', ['produto_id' => $opcoes, 'cor' => 'Azul', 'peso_gramas' => 10]);
+inserir($pdo, 'produto_cores', ['produto_id' => $opcoes, 'cor' => 'Rosa', 'peso_gramas' => 10]);
+$petg = criaProduto($pdo, ['nome' => 'Suporte Orç', 'tipo' => 'composto']);
+criaPeca($pdo, $petg, ['nome' => 'Base', 'peso_gramas' => 12, 'cores' => [['cor' => 'Preto', 'material' => 'PETG', 'peso_gramas' => 12]]]);
 
 $srv = servidorDeTeste($pdo);
 try {
@@ -139,6 +174,25 @@ try {
         igual(200, $r['status'], $r['texto']);
         igual([], $r['json']['linhas']);
         igual(0, $r['json']['tempo_segundos_1un']);
+    });
+
+    caso('produto com cores alternativas', function () use ($srv, $opcoes) {
+        $r = pedeApi($srv, 'GET', "api/orcamento.php?produto_id=$opcoes");
+        igual(200, $r['status'], $r['texto']);
+        igual(1, count($r['json']['linhas']), 'só uma das opções');
+        igual(10.0, (float) $r['json']['linhas'][0]['gramas']);
+        igual(true, $r['json']['cores_sao_opcoes']);
+    });
+
+    caso('produto devolve o material', function () use ($srv, $petg) {
+        $r = pedeApi($srv, 'GET', "api/orcamento.php?produto_id=$petg");
+        igual('PETG', $r['json']['linhas'][0]['material']);
+    });
+
+    caso('rota recusa linha malformada com mensagem', function () use ($srv) {
+        $c = pedeApi($srv, 'POST', 'api/orcamento.php', entrada(['linhas' => ['abc']]));
+        igual(400, $c['status']);
+        igual('Linha 1 inválida.', $c['json']['erro']);
     });
 
     caso('produto inexistente', function () use ($srv) {

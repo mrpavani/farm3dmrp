@@ -127,6 +127,8 @@ try {
         verdadeiro(str_contains($js, 'Copiar resumo'), 'botão copiar resumo');
         verdadeiro((bool) preg_match('/function textoDoResumo\([^)]*\)\s*\{(.*?)\n    \}/s', $js, $m), 'função textoDoResumo');
         verdadeiro(!str_contains($m[1], 'custo') && !str_contains($m[1], 'margem') && !str_contains($m[1], 'taxa'), 'resumo sem custo, margem ou taxa');
+        verdadeiro(str_contains($js, 'entradaDoUltimo'), 'copiar só o resultado da entrada atual');
+        verdadeiro((bool) preg_match('/function agendar\([^)]*\)\s*\{(.*?)\n    \}/s', $js, $a) && !str_contains($a[1], 'guardarPrefs'), 'preencher produto não grava preferências');
     });
 
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
