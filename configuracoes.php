@@ -16,6 +16,7 @@ require __DIR__ . '/includes/header.php';
             <div><label for="cfg_margem_falhas_pct">Margem de falhas (%)</label><input type="text" inputmode="decimal" id="cfg_margem_falhas_pct"></div>
             <div><label for="cfg_valor_hora_trabalho">Valor da hora de trabalho (R$)</label><input type="text" inputmode="decimal" id="cfg_valor_hora_trabalho"></div>
             <div><label for="cfg_revenda_pct">Revenda sobre o custo (%)</label><input type="text" inputmode="decimal" id="cfg_revenda_pct"></div>
+            <div><label for="cfg_rateio_feira_padrao">Rateio da feira por peça (R$)</label><input type="text" inputmode="decimal" id="cfg_rateio_feira_padrao"></div>
             <div>
                 <label for="cfg_arredondar_revenda">Arredondar revenda</label>
                 <select id="cfg_arredondar_revenda">

@@ -1,7 +1,7 @@
 // Configurações: parâmetros de custo e impressoras. Nada aqui troca preço já gravado.
 (function () {
     const $ = id => document.getElementById(id);
-    const CHAVES = ['taxa_mp_pct', 'taxa_maquininha_pct', 'margem_falhas_pct', 'valor_hora_trabalho', 'revenda_pct'];
+    const CHAVES = ['taxa_mp_pct', 'taxa_maquininha_pct', 'margem_falhas_pct', 'valor_hora_trabalho', 'revenda_pct', 'rateio_feira_padrao'];
     const numBR = v => String(v).replace('.', ',');
 
     function preencher(p) {

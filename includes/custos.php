@@ -12,6 +12,7 @@ const PARAMETROS_CUSTO_INICIAIS = [
     'valor_hora_trabalho' => 0.0,
     'revenda_pct' => 30.0,
     'arredondar_revenda' => 'nenhum',
+    'rateio_feira_padrao' => 0.0,
 ];
 const MODOS_ARREDONDAR_REVENDA = ['nenhum', 'inteiro', 'meio', 'noventa'];
 
@@ -61,6 +62,7 @@ function salvarParametrosCusto(PDO $pdo, array $p): array {
     $naoNegativo('margem_falhas_pct', 'A margem de falhas não pode ser negativa.');
     $naoNegativo('valor_hora_trabalho', 'O valor da hora não pode ser negativo.');
     $naoNegativo('revenda_pct', 'A % de revenda não pode ser negativa.');
+    $naoNegativo('rateio_feira_padrao', 'O rateio da feira não pode ser negativo.');
     if (array_key_exists('arredondar_revenda', $p)) {
         if (!in_array($p['arredondar_revenda'], MODOS_ARREDONDAR_REVENDA, true)) throw new InvalidArgumentException('Arredondamento inválido.');
         $novos['arredondar_revenda'] = $p['arredondar_revenda'];
@@ -259,9 +261,11 @@ function precosSugeridos(array $custo, float $margemPct, ?float $revendaPctProdu
     $c = (float) $custo['custo'];
     $comMargem = $c * (1 + $margemPct / 100);
     $revendaPct = $revendaPctProduto ?? (float) $param['revenda_pct'];
+    // Feira: o rateio dos custos da feira por peça entra antes da margem (onda 4).
+    $feiraComMargem = ($c + (float) ($param['rateio_feira_padrao'] ?? 0)) * (1 + $margemPct / 100);
     return [
         'online' => round($comMargem / (1 - $param['taxa_mp_pct'] / 100), 2),
-        'feira' => round($comMargem / (1 - $param['taxa_maquininha_pct'] / 100), 2),
+        'feira' => round($feiraComMargem / (1 - $param['taxa_maquininha_pct'] / 100), 2),
         'revenda' => arredondarRevenda($c * (1 + $revendaPct / 100), (string) $param['arredondar_revenda']),
     ];
 }

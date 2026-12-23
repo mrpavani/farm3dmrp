@@ -181,6 +181,12 @@ try {
         verdadeiro(!str_contains($js, "'#pedItens input'"), 'ordem de estoque abre com o cursor na quantidade, não no preço');
     });
 
+    caso('rateio da feira: Configurações tem o campo e a janela de custos soma no preço de feira', function () use ($srv) {
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'configuracoes.php')['texto'], 'id="cfg_rateio_feira_padrao"'), 'campo em Configurações');
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'assets/js/configuracoes.js')['texto'], "'rateio_feira_padrao'"), 'JS de Configurações manda o rateio');
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'assets/js/custos-produto.js')['texto'], 'p.rateio_feira_padrao'), 'janela de custos usa o rateio');
+    });
+
     caso('simulador: tela abre, está no menu e o JS usa a rota e escapa nomes', function () use ($srv) {
         $t = pedeApi($srv, 'GET', 'simulador.php')['texto'];
         verdadeiro(str_contains($t, 'id="simRodar"'), 'botão Simular');

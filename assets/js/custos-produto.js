@@ -135,7 +135,7 @@
         const revPct = vazioOuNumero('custosProdRevendaPct') ?? Number(p.revenda_pct);
         sugeridos = {
             online: r2(custo * (1 + margem / 100) / (1 - p.taxa_mp_pct / 100)),
-            feira: r2(custo * (1 + margem / 100) / (1 - p.taxa_maquininha_pct / 100)),
+            feira: r2((custo + (Number(p.rateio_feira_padrao) || 0)) * (1 + margem / 100) / (1 - p.taxa_maquininha_pct / 100)),
             revenda: arredondarRevenda(custo * (1 + revPct / 100), p.arredondar_revenda),
         };
 

@@ -62,6 +62,12 @@ caso('três preços', function () use ($pdo) {
     perto2(47.88, $pr['feira'], 'feira');
     perto2(30.03, $pr['revenda'], 'revenda');
     perto2(34.65, precosSugeridos($c, 100, 50, parametrosCusto($pdo))['revenda'], 'revenda própria 50%');
+    // Onda 4: rateio da feira por peça entra só no preço de feira: (23,10 + 2) × 2 ÷ 0,965
+    salvarParametrosCusto($pdo, ['rateio_feira_padrao' => '2,00']);
+    $pr2 = precosSugeridos($c, 100, null, parametrosCusto($pdo));
+    perto2(52.02, $pr2['feira'], 'feira com rateio');
+    perto2(48.63, $pr2['online'], 'online não muda');
+    perto2(30.03, $pr2['revenda'], 'revenda não muda');
 });
 
 caso('arredondar revenda', function () {
@@ -131,7 +137,7 @@ caso('filamento manual substitui o calculado', function () use ($pdo) {
 caso('configurações: valores iniciais, gravar e recusar', function () use ($pdo) {
     recriaBanco($pdo);
     igual(['taxa_mp_pct' => 4.99, 'taxa_maquininha_pct' => 3.5, 'margem_falhas_pct' => 5.0, 'valor_hora_trabalho' => 0.0,
-        'revenda_pct' => 30.0, 'arredondar_revenda' => 'nenhum'], parametrosCusto($pdo));
+        'revenda_pct' => 30.0, 'arredondar_revenda' => 'nenhum', 'rateio_feira_padrao' => 0.0], parametrosCusto($pdo));
     $r = salvarParametrosCusto($pdo, ['taxa_mp_pct' => '4,5', 'arredondar_revenda' => 'noventa', 'outra_chave' => 'x']);
     igual(4.5, $r['taxa_mp_pct']);
     igual('noventa', $r['arredondar_revenda']);
@@ -142,6 +148,7 @@ caso('configurações: valores iniciais, gravar e recusar', function () use ($pd
     igual('A margem de falhas não pode ser negativa.', erroCusto(fn() => salvarParametrosCusto($pdo, ['margem_falhas_pct' => -1])));
     igual('O valor da hora não pode ser negativo.', erroCusto(fn() => salvarParametrosCusto($pdo, ['valor_hora_trabalho' => 'abc'])));
     igual('A % de revenda não pode ser negativa.', erroCusto(fn() => salvarParametrosCusto($pdo, ['revenda_pct' => -5])));
+    igual('O rateio da feira não pode ser negativo.', erroCusto(fn() => salvarParametrosCusto($pdo, ['rateio_feira_padrao' => -1])));
     igual('Arredondamento inválido.', erroCusto(fn() => salvarParametrosCusto($pdo, ['arredondar_revenda' => 'x'])));
     // erro no meio não grava nada do pedido
     igual('A taxa do Mercado Pago precisa ser de 0 até menos de 100%.', erroCusto(fn() => salvarParametrosCusto($pdo, ['revenda_pct' => 40, 'taxa_mp_pct' => 100])));
