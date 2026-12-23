@@ -117,6 +117,18 @@ try {
         verdadeiro(str_contains(pedeApi($srv, 'GET', 'assets/js/produtos.js')['texto'], 'cores.php?produto_id='), 'atalho em Produtos');
     });
 
+    caso('orcamento.php responde e está no menu', function () use ($srv) {
+        $r = pedeApi($srv, 'GET', 'orcamento.php');
+        igual(200, $r['status']);
+        verdadeiro(str_contains($r['texto'], 'href="orcamento.php"'), 'item do menu');
+        verdadeiro(str_contains($r['texto'], 'assets/js/orcamento.js?v='), 'script com versão');
+        $js = pedeApi($srv, 'GET', 'assets/js/orcamento.js')['texto'];
+        verdadeiro(str_contains($js, 'farm3d_orcamento_prefs'), 'preferências no navegador');
+        verdadeiro(str_contains($js, 'Copiar resumo'), 'botão copiar resumo');
+        verdadeiro((bool) preg_match('/function textoDoResumo\([^)]*\)\s*\{(.*?)\n    \}/s', $js, $m), 'função textoDoResumo');
+        verdadeiro(!str_contains($m[1], 'custo') && !str_contains($m[1], 'margem') && !str_contains($m[1], 'taxa'), 'resumo sem custo, margem ou taxa');
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');

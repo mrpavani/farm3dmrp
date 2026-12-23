@@ -460,3 +460,27 @@ input, select, textarea { border-radius: 10px; }
     }
 }
 
+
+/* Orçamento */
+.orc { display: grid; gap: 16px; }
+.orc-entrada { display: grid; gap: 12px; }
+.orc-entrada .linha { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.orc-entrada .linha > div { flex: 1 1 200px; min-width: 0; }
+.orc-entrada .linha > .orc-curto { flex: 0 1 150px; }
+.orc-titulo { margin: 4px 0 0; font-size: 14px; }
+.orc-linhas { display: grid; gap: 8px; }
+.orc-linha { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.orc-linha .orc-aviso { grid-column: 1 / 3; grid-row: 2; margin-top: -4px; }
+.orc-taxa { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.orc-taxa input { width: 90px; }
+.orc-atalhos { display: flex; flex-wrap: wrap; gap: 6px; }
+.orc-atalhos button { padding: 6px 10px; font-size: 12px; }
+.orc-atalhos button.ativo { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.orc-colunas { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.orc-coluna h3 { margin: 0 0 8px; font-size: 15px; }
+.orc-coluna dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; }
+.orc-coluna dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.orc-destaque { font-weight: 700; }
+.orc-resultado { display: grid; gap: 12px; }
+.orc-resultado #orcCopiar { justify-self: start; }
+.orc-erro { padding: 10px 14px; border-radius: var(--radius-sm); background: #fdecec; color: #9b1c1c; }
