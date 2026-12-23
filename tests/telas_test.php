@@ -181,6 +181,14 @@ try {
         verdadeiro(!str_contains($js, "'#pedItens input'"), 'ordem de estoque abre com o cursor na quantidade, não no preço');
     });
 
+    caso('simulador: tela abre, está no menu e o JS usa a rota e escapa nomes', function () use ($srv) {
+        $t = pedeApi($srv, 'GET', 'simulador.php')['texto'];
+        verdadeiro(str_contains($t, 'id="simRodar"'), 'botão Simular');
+        verdadeiro(str_contains($t, 'href="simulador.php"'), 'menu tem Simulador');
+        $js = pedeApi($srv, 'GET', 'assets/js/simulador.js')['texto'];
+        foreach (['api/simulador.php', 'App.esc(p.titulo)', 'App.esc(f.peca)', 'botao.disabled = true'] as $x) verdadeiro(str_contains($js, $x), $x);
+    });
+
     caso('ficha do produto sugere o preço online, a mesma conta do servidor', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/produtos.js')['texto'];
         verdadeiro(!str_contains($js, 'custoTotal * (margem / 100)'), 'sem a conta antiga custo x margem');

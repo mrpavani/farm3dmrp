@@ -530,3 +530,23 @@ input, select, textarea { border-radius: 10px; }
 .cus-socabe-linha { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; }
 .cus-socabe-linha > span { flex: 1 1 140px; font-weight: 600; min-width: 0; }
 .cus-socabe-linha label { display: inline-flex; gap: 4px; align-items: center; }
+
+/* Simulador (onda 3) */
+.sim { display: grid; gap: 16px; }
+.sim-entrada { display: grid; gap: 10px; }
+.sim-entrada .linha { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.sim-entrada .linha > div { flex: 1 1 220px; min-width: 0; }
+.sim-entrada .linha > .sim-curto { flex: 0 1 170px; }
+.sim-titulo { margin: 0 0 8px; font-size: 15px; }
+.sim-acoes { display: flex; justify-content: flex-end; }
+.sim-lista { display: grid; gap: 8px; }
+.sim-pedido { display: grid; gap: 4px; }
+.sim-cab { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.sim-tag { padding: 3px 10px; border-radius: 999px; font-size: 12px; background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border); }
+.sim-bom { background: var(--success-bg); color: var(--success); border-color: var(--success-bd); }
+.sim-ruim { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-bd); }
+.sim-destaque { outline: 2px dashed var(--warning-bd); outline-offset: 2px; }
+.sim-imps { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.sim-imp { display: grid; gap: 8px; min-width: 0; }
+.sim-fila { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.sim-fila li span:first-child { font-variant-numeric: tabular-nums; }
