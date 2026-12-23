@@ -496,10 +496,11 @@ function liberarSobras(PDO $pdo, string $mes, int $pendentes, DateTimeImmutable 
 }
 
 // $itens = [{variante_id, qtd}]
-function levarParaFeira(PDO $pdo, int $feiraId, array $itens, ?int $usuarioId): void {
+function levarParaFeira(PDO $pdo, int $feiraId, array $itens, ?int $usuarioId, ?string $observacoes = null): void {
+    $ctx = ['usuario_id' => $usuarioId] + ($observacoes !== null ? ['observacoes' => $observacoes] : []);
     moverVarios($pdo, array_map(fn($i) => [
         'variante_id' => (int) $i['variante_id'], 'de' => ['livre', ''], 'para' => ['feira', (string) $feiraId],
-        'qtd' => (int) $i['qtd'], 'motivo' => 'feira_levar', 'ctx' => ['usuario_id' => $usuarioId],
+        'qtd' => (int) $i['qtd'], 'motivo' => 'feira_levar', 'ctx' => $ctx,
     ], $itens));
 }
 
