@@ -154,6 +154,26 @@ try {
         foreach (["acao: 'parametros'", "acao: 'impressora'", '.disabled = true'] as $t) verdadeiro(str_contains($js, $t), $t);
     });
 
+    caso('janela de custos é uma só (DEF-06)', function () use ($srv) {
+        foreach (['produtos.php', 'dashboard.php'] as $pg) {
+            $t = pedeApi($srv, 'GET', $pg)['texto'];
+            verdadeiro(substr_count($t, 'id="modalCustosProduto"') === 1, "$pg tem a janela uma vez");
+            verdadeiro(str_contains($t, 'assets/js/custos-produto.js?v='), "$pg carrega custos-produto.js");
+        }
+        foreach (['assets/js/produtos.js', 'assets/js/dashboard.js'] as $arq) {
+            verdadeiro(!str_contains(pedeApi($srv, 'GET', $arq)['texto'], 'function recalcularCustosModal'), "$arq sem cópia da janela");
+        }
+        $js = pedeApi($srv, 'GET', 'assets/js/custos-produto.js')['texto'];
+        verdadeiro(str_contains($js, 'let dadosCustos'), 'variável declarada no próprio arquivo');
+        verdadeiro(!str_contains($js, 'custosProdutoAtualDados'), 'sem a variável que só existia em produtos.js');
+    });
+
+    caso('janela de custos fala os três preços', function () use ($srv) {
+        $js = pedeApi($srv, 'GET', 'assets/js/custos-produto.js')['texto'];
+        foreach (['precos_sugeridos', 'preco_feira', 'preco_revenda', 'minutos_montagem', 'limites', 'maquina_linhas', '.disabled = true'] as $t) verdadeiro(str_contains($js, $t), $t);
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'produtos.php')['texto'], 'Usar sugerido'), 'botão Usar sugerido');
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');

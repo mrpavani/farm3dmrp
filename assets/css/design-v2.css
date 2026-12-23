@@ -515,3 +515,18 @@ input, select, textarea { border-radius: 10px; }
 .cfg-imp > div { flex: 1 1 140px; min-width: 0; }
 .cfg-imp > .cfg-curto { flex: 0 1 110px; }
 .cfg-ativa { display: flex; gap: 6px; align-items: center; min-height: 38px; }
+
+/* Janela de custos e preços (onda 2) */
+.cus-sugerido { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 13px; }
+.cus-precos-extra { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 10px; }
+.cus-preco { display: grid; gap: 4px; min-width: 0; }
+.cus-preco label { font-weight: 700; font-size: 12px; }
+.cus-avisos { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--warning-bg, #fff7e6); }
+.cus-avisos p { margin: 2px 0; font-size: 13px; }
+.cus-bloco { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.cus-bloco h4 { margin: 0 0 6px; font-size: 13px; }
+.cus-linhas { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 2px; }
+.cus-socabe { display: grid; gap: 6px; }
+.cus-socabe-linha { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; }
+.cus-socabe-linha > span { flex: 1 1 140px; font-weight: 600; min-width: 0; }
+.cus-socabe-linha label { display: inline-flex; gap: 4px; align-items: center; }

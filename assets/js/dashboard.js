@@ -1,6 +1,5 @@
 // Painel Gerencial & Tomada de Decisão
 let dadosDash = null;
-let custosProdutoAtualId = null;
 
 const $ = id => document.getElementById(id);
 const esc = App.esc;
@@ -313,168 +312,6 @@ function renderizarPedidosCriticos() {
 // -------------------------------------------------------------
 // 6. Modal de Custos Integrado no Dashboard
 // -------------------------------------------------------------
-async function abrirCustosProduto(id) {
-    custosProdutoAtualId = id;
-    try {
-        const detalhe = await App.api(`api/produtos.php?id=${id}`);
-        if (!detalhe) return;
-
-        if ($('custosProdNomeDestaque')) {
-            const rotuloTipo = detalhe.tipo === 'composto' ? '🧩 Composto' : (detalhe.tipo === 'componente' ? '⚙️ Peça Avulsa' : '🔹 Simples');
-            $('custosProdNomeDestaque').textContent = `${detalhe.nome} · ${rotuloTipo}`;
-        }
-        if ($('custosSubModal')) {
-            $('custosSubModal').textContent = `Precificação, parâmetros de custo e formação de preço de venda de ${detalhe.nome}.`;
-        }
-
-        const peso = Number(detalhe.peso_gramas) || 0;
-        if ($('custosProdPeso')) $('custosProdPeso').value = peso > 0 ? peso : '';
-        
-        const bloqueadoSoma = (detalhe.tem_pecas && detalhe.pecas && detalhe.pecas.length > 0) || (detalhe.cores && detalhe.cores.length > 0);
-        if ($('custosProdPeso')) {
-            $('custosProdPeso').readOnly = bloqueadoSoma;
-            if (bloqueadoSoma) {
-                $('custosProdPeso').classList.add('input-bloqueado-soma');
-            } else {
-                $('custosProdPeso').classList.remove('input-bloqueado-soma');
-            }
-        }
-        if ($('custosTagOrigemPeso')) {
-            if (bloqueadoSoma) {
-                $('custosTagOrigemPeso').textContent = detalhe.tem_pecas ? '🔒 Soma das peças' : '🔒 Soma das cores';
-                $('custosTagOrigemPeso').style.display = 'inline-block';
-            } else {
-                $('custosTagOrigemPeso').style.display = 'none';
-            }
-        }
-        if ($('custosDicaProdPeso')) {
-            $('custosDicaProdPeso').textContent = bloqueadoSoma ? 'Calculado automaticamente pela soma das peças/cores.' : 'Filamento total estimado para 1 unidade deste produto.';
-        }
-
-        if ($('custosProdCustoFilamento')) $('custosProdCustoFilamento').value = detalhe.custo_filamento ? Number(detalhe.custo_filamento).toFixed(2) : '';
-        if ($('custosProdTemEmbalagem')) $('custosProdTemEmbalagem').value = Number(detalhe.tem_embalagem) === 1 ? '1' : '0';
-        if ($('custosProdValorEmbalagem')) $('custosProdValorEmbalagem').value = detalhe.valor_embalagem ? Number(detalhe.valor_embalagem).toFixed(2) : '0.00';
-        if ($('custosBoxValorEmbalagem')) $('custosBoxValorEmbalagem').style.display = Number(detalhe.tem_embalagem) === 1 ? 'flex' : 'none';
-        if ($('custosProdValorOutros')) $('custosProdValorOutros').value = detalhe.valor_outros ? Number(detalhe.valor_outros).toFixed(2) : '0.00';
-        if ($('custosProdMargemLucro')) $('custosProdMargemLucro').value = (detalhe.margem_lucro !== undefined && detalhe.margem_lucro !== null) ? Number(detalhe.margem_lucro) : 100;
-        if ($('custosProdPreco')) $('custosProdPreco').value = detalhe.preco ? Number(detalhe.preco).toFixed(2) : '';
-
-        const cFil = detalhe.calculo_custo_filamento;
-        if (cFil && cFil.cores && cFil.cores.length > 0) {
-            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = `Custo médio (${cFil.cores.length} cor/cores)`;
-            if ($('custosTabelaCorPeps')) {
-                $('custosTabelaCorPeps').innerHTML = cFil.cores.map(c => `
-                    <tr>
-                        <td><strong>${esc(c.cor || 'Padrão')}</strong></td>
-                        <td class="num">${Number(c.gramas).toFixed(1)}g</td>
-                        <td>${esc(c.filamento_nome || 'Estimado')}</td>
-                        <td class="num">${App.moeda(c.preco_por_kg || 0)}/kg</td>
-                        <td class="num" style="font-weight:700;">${App.moeda(c.custo_total || 0)}</td>
-                    </tr>
-                `).join('');
-            }
-            if ($('custosBoxDetalhamentoPeps')) $('custosBoxDetalhamentoPeps').style.display = 'block';
-
-            const custoAtual = Number(detalhe.custo_filamento) || 0;
-            if (custoAtual <= 0 || (peso > 50 && custoAtual < 1.0)) {
-                if ($('custosProdCustoFilamento')) $('custosProdCustoFilamento').value = Number(cFil.custo_filamento).toFixed(2);
-            }
-        } else {
-            if ($('custosTagOrigem')) $('custosTagOrigem').textContent = 'Calculadora dinâmica';
-            if ($('custosBoxDetalhamentoPeps')) $('custosBoxDetalhamentoPeps').style.display = 'none';
-        }
-
-        recalcularCustosModal(false);
-        App.modal.abrir('modalCustosProduto', '#custosProdPreco');
-    } catch (e) {
-        App.toast('Erro ao abrir custos do produto: ' + e.message, 'erro');
-    }
-}
-
-function recalcularCustosModal(forcarAtualizarPreco = true) {
-    const peso = parseFloat($('custosProdPeso')?.value) || 0;
-    let custoFil = parseFloat($('custosProdCustoFilamento')?.value);
-    const cFil = custosProdutoAtualDados?.calculo_custo_filamento;
-
-    if (forcarAtualizarPreco && cFil && Number(cFil.custo_filamento) > 0) {
-        custoFil = Number(cFil.custo_filamento);
-        if ($('custosProdCustoFilamento')) $('custosProdCustoFilamento').value = custoFil.toFixed(2);
-    } else if ((isNaN(custoFil) || custoFil === 0) && peso > 0) {
-        if (cFil && Number(cFil.custo_filamento) > 0) {
-            custoFil = Number(cFil.custo_filamento);
-        } else {
-            custoFil = round2(peso * 0.0900);
-        }
-        if ($('custosProdCustoFilamento')) $('custosProdCustoFilamento').value = custoFil.toFixed(2);
-    } else if (isNaN(custoFil) || custoFil < 0) {
-        custoFil = 0;
-    }
-
-    const temEmb = $('custosProdTemEmbalagem')?.value === '1';
-    if ($('custosBoxValorEmbalagem')) {
-        $('custosBoxValorEmbalagem').style.display = temEmb ? 'flex' : 'none';
-    }
-    const valorEmb = temEmb ? (parseFloat($('custosProdValorEmbalagem')?.value) || 0) : 0;
-    const valorOutros = parseFloat($('custosProdValorOutros')?.value) || 0;
-    const margem = parseFloat($('custosProdMargemLucro')?.value) || 0;
-
-    const custoTotal = round2(custoFil + valorEmb + valorOutros);
-    const valorMargem = round2(custoTotal * (margem / 100));
-    const precoSugerido = round2(custoTotal + valorMargem);
-
-    if ($('custosResumoFilamento')) $('custosResumoFilamento').textContent = App.moeda(custoFil);
-    if ($('custosResumoEmbalagem')) $('custosResumoEmbalagem').textContent = App.moeda(valorEmb);
-    if ($('custosResumoOutros')) $('custosResumoOutros').textContent = App.moeda(valorOutros);
-    if ($('custosResumoCustoTotal')) $('custosResumoCustoTotal').textContent = App.moeda(custoTotal);
-    if ($('custosResumoValorMargem')) $('custosResumoValorMargem').textContent = '+ ' + App.moeda(valorMargem);
-
-    if (forcarAtualizarPreco && $('custosProdPreco')) {
-        $('custosProdPreco').value = precoSugerido > 0 ? precoSugerido.toFixed(2) : '0.00';
-    }
-}
-
-function definirMargemCustos(valor) {
-    if ($('custosProdMargemLucro')) {
-        $('custosProdMargemLucro').value = valor;
-        recalcularCustosModal(true);
-    }
-}
-
-async function salvarCustosModal() {
-    if (!custosProdutoAtualId) return;
-    const preco = parseFloat($('custosProdPreco')?.value);
-    if (isNaN(preco) || preco < 0) {
-        App.toast('Informe um preço de venda válido.', 'erro');
-        $('custosProdPreco')?.focus();
-        return;
-    }
-
-    const temEmb = $('custosProdTemEmbalagem')?.value === '1';
-    const payload = {
-        custo_filamento: parseFloat($('custosProdCustoFilamento')?.value) || 0,
-        tem_embalagem: temEmb ? 1 : 0,
-        valor_embalagem: temEmb ? (parseFloat($('custosProdValorEmbalagem')?.value) || 0) : 0,
-        valor_outros: parseFloat($('custosProdValorOutros')?.value) || 0,
-        margem_lucro: parseFloat($('custosProdMargemLucro')?.value) || 0,
-        preco: preco,
-        peso_gramas: parseFloat($('custosProdPeso')?.value) || 0
-    };
-
-    const btn = $('btnSalvarCustosModal');
-    if (btn) btn.disabled = true;
-
-    try {
-        await App.api(`api/produtos.php?id=${custosProdutoAtualId}&apenas_custos=1`, 'PUT', payload);
-        App.toast('Precificação atualizada com sucesso!', 'sucesso');
-        App.modal.fechar('modalCustosProduto');
-        carregarDashboard();
-    } catch (e) {
-        App.toast('Erro ao salvar precificação: ' + e.message, 'erro');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
-}
-
 function round2(num) {
     return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
 }
@@ -486,16 +323,9 @@ $('btnAtualizarDash')?.addEventListener('click', carregarDashboard);
 $('buscaProdutosProntos')?.addEventListener('input', renderizarProdutosProntos);
 $('filtroModoEstoque')?.addEventListener('change', renderizarProdutosProntos);
 
-$('custosProdPeso')?.addEventListener('input', () => recalcularCustosModal(true));
-$('custosProdCustoFilamento')?.addEventListener('input', () => recalcularCustosModal(true));
-$('custosProdTemEmbalagem')?.addEventListener('change', () => recalcularCustosModal(true));
-$('custosProdValorEmbalagem')?.addEventListener('input', () => recalcularCustosModal(true));
-$('custosProdValorOutros')?.addEventListener('input', () => recalcularCustosModal(true));
-$('custosProdMargemLucro')?.addEventListener('input', () => recalcularCustosModal(true));
-$('btnCustosRecalcular')?.addEventListener('click', () => recalcularCustosModal(true));
-$('btnSalvarCustosModal')?.addEventListener('click', salvarCustosModal);
 
-window.abrirCustosProduto = abrirCustosProduto;
-window.definirMargemCustos = definirMargemCustos;
 
 carregarDashboard();
+
+// Janela de custos (assets/js/custos-produto.js): ao salvar, recarrega o painel
+window.CustosProduto.aoSalvar = () => carregarDashboard();
