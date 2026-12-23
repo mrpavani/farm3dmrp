@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/estoque.php';
 require_once __DIR__ . '/../includes/ficha.php';
+require_once __DIR__ . '/../includes/custos.php';
 $usuario = exigirLoginApi();
 $pdo = getDB();
 $method = $_SERVER['REQUEST_METHOD'];
@@ -166,6 +167,18 @@ if ($method === 'GET') {
             $produto['peso_gramas_calculado'] = $infoCusto['peso_total_gramas'];
         }
         $produto += variantesEReceitasDoProduto($pdo, (int) $_GET['id']);
+
+        // Onda 2: custo completo, os três preços sugeridos e o "só cabe em"
+        $pid = (int) $_GET['id'];
+        $produto['custos'] = calcularCustoProduto($pdo, $pid, (float) $produto['custo_filamento'] > 0 ? (float) $produto['custo_filamento'] : null);
+        $produto['parametros'] = parametrosCusto($pdo);
+        $produto['precos_sugeridos'] = precosSugeridos($produto['custos'], (float) $produto['margem_lucro'],
+            $produto['revenda_pct'] !== null ? (float) $produto['revenda_pct'] : null, $produto['parametros']);
+        $produto['impressoras'] = listarImpressoras($pdo);
+        $produto['limites'] = (object) limitesDoProduto($pdo, $pid);
+        $produto['pecas_custo'] = $produto['pecas']
+            ? array_map(fn($pc) => ['peca_id' => (int) $pc['id'], 'nome' => $pc['nome']], $produto['pecas'])
+            : [['peca_id' => 0, 'nome' => $produto['nome']]];
 
         jsonResponse($produto);
     }
@@ -406,11 +419,14 @@ if ($method === 'POST') {
             $custoEnviado = (float)($d['custo_filamento'] ?? 0.0);
             $deveAtualizar = ($custoEnviado <= 0) || !empty($pecasValidas) || !empty($coresValidas) || empty($raw['custo_manual']);
             if ($deveAtualizar) {
-                $custoTotalAtual = round($custoFilCalculado + $d['valor_embalagem'] + $d['valor_outros'], 2);
+                // Onda 2: custo completo (filamento + máquina + mão de obra + embalagem + outros + falhas)
+                $custosNovos = calcularCustoProduto($pdo, $novoId, $custoFilCalculado);
+                $custoTotalAtual = $custosNovos['custo'];
                 $precoAtual = (float)$d['preco'];
                 // Opção 1A do dono: o preço só muda quando o usuário manda (preco_manual = 0, "Usar sugerido") ou se não há preço.
                 if ($precoAtual <= 0 || empty($raw['preco_manual'])) {
-                    $precoAtual = round($custoTotalAtual * (1 + ($d['margem_lucro'] / 100)), 2);
+                    $revPct = $pdo->query('SELECT revenda_pct FROM produtos WHERE id = ' . (int) $novoId)->fetchColumn();
+                    $precoAtual = precosSugeridos($custosNovos, (float) $d['margem_lucro'], $revPct !== null && $revPct !== false ? (float) $revPct : null, parametrosCusto($pdo))['online'];
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
                     ->execute(['cf' => $custoFilCalculado, 'ct' => $custoTotalAtual, 'pr' => $precoAtual, 'id' => $novoId]);
@@ -445,44 +461,69 @@ if ($method === 'PUT') {
         $valorEmbalagem = $temEmbalagem ? max(0.0, (float)($raw['valor_embalagem'] ?? 0.0)) : 0.0;
         $valorOutros = max(0.0, (float)($raw['valor_outros'] ?? 0.0));
         $margemLucro = isset($raw['margem_lucro']) && is_numeric($raw['margem_lucro']) ? (float)$raw['margem_lucro'] : 100.0;
-        $custoTotal = round($custoFilamento + $valorEmbalagem + $valorOutros, 2);
-        $preco = isset($raw['preco']) && is_numeric($raw['preco']) ? round((float)$raw['preco'], 2) : round($custoTotal * (1 + ($margemLucro / 100)), 2);
         $peso = isset($raw['peso_gramas']) && is_numeric($raw['peso_gramas']) ? round((float)$raw['peso_gramas'], 2) : null;
 
-        $setPartes = [
-            "custo_filamento = :cf",
-            "tem_embalagem = :te",
-            "valor_embalagem = :ve",
-            "valor_outros = :vo",
-            "margem_lucro = :ml",
-            "custo_total = :ct",
-            "preco = :pr"
-        ];
-        $params = [
-            'cf' => $custoFilamento,
-            'te' => $temEmbalagem,
-            've' => $valorEmbalagem,
-            'vo' => $valorOutros,
-            'ml' => $margemLucro,
-            'ct' => $custoTotal,
-            'pr' => $preco,
-            'id' => $id
-        ];
-        if ($peso !== null && $peso > 0) {
-            $setPartes[] = "peso_gramas = :pg";
-            $params['pg'] = $peso;
+        // Campos da onda 2 (só mudam quando vierem no corpo). Vazio/null = automático.
+        $extras = [];
+        if (array_key_exists('minutos_montagem', $raw)) {
+            $m = custoNumero($raw['minutos_montagem']);
+            if ($m === null || $m < 0 || $m != floor($m)) jsonError('Minutos de montagem inválidos.');
+            $extras['minutos_montagem'] = (int) $m;
+        }
+        foreach (['revenda_pct' => '% de revenda inválida.', 'preco_feira' => 'Preço de feira inválido.', 'preco_revenda' => 'Preço de revenda inválido.'] as $campo => $msg) {
+            if (!array_key_exists($campo, $raw)) continue;
+            if ($raw[$campo] === null || (is_string($raw[$campo]) && trim($raw[$campo]) === '')) { $extras[$campo] = null; continue; }
+            $v = custoNumero($raw[$campo]);
+            if ($v === null || $v < 0) jsonError($msg);
+            $extras[$campo] = round($v, 2);
+        }
+        $limites = null;
+        if (array_key_exists('limites', $raw)) {
+            if (!is_array($raw['limites'])) jsonError('Impressora não encontrada.');
+            $limites = $raw['limites'];
         }
 
-        $sql = "UPDATE produtos SET " . implode(', ', $setPartes) . " WHERE id = :id";
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
+        try {
+            $pdo->beginTransaction();
+            if ($limites !== null) salvarLimitesDoProduto($pdo, $id, $limites);
+            if ($extras) {
+                $sets = implode(', ', array_map(fn($k) => "`$k` = :$k", array_keys($extras)));
+                $pdo->prepare("UPDATE produtos SET $sets WHERE id = :id")->execute($extras + ['id' => $id]);
+            }
+            $pdo->prepare('UPDATE produtos SET tem_embalagem = :te, valor_embalagem = :ve, valor_outros = :vo, margem_lucro = :ml WHERE id = :id')
+                ->execute(['te' => $temEmbalagem, 've' => $valorEmbalagem, 'vo' => $valorOutros, 'ml' => $margemLucro, 'id' => $id]);
+            $custos = calcularCustoProduto($pdo, $id, $custoFilamento);
+            $revendaPct = array_key_exists('revenda_pct', $extras) ? $extras['revenda_pct'] : ($atual['revenda_pct'] !== null ? (float) $atual['revenda_pct'] : null);
+            $sugeridos = precosSugeridos($custos, $margemLucro, $revendaPct, parametrosCusto($pdo));
+            $custoTotal = $custos['custo'];
+            // O preço só muda quando vem no corpo (o usuário mandou); sem ele, só se ainda não houver preço.
+            $preco = isset($raw['preco']) && is_numeric($raw['preco']) ? round((float)$raw['preco'], 2)
+                : ((float) $atual['preco'] > 0 ? (float) $atual['preco'] : $sugeridos['online']);
+            $setPartes = ['custo_filamento = :cf', 'custo_total = :ct', 'preco = :pr'];
+            $params = ['cf' => $custoFilamento, 'ct' => $custoTotal, 'pr' => $preco, 'id' => $id];
+            if ($peso !== null && $peso > 0) {
+                $setPartes[] = 'peso_gramas = :pg';
+                $params['pg'] = $peso;
+            }
+            $pdo->prepare('UPDATE produtos SET ' . implode(', ', $setPartes) . ' WHERE id = :id')->execute($params);
+            $pdo->commit();
+        } catch (InvalidArgumentException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            jsonError($e->getMessage());
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            error_log('produtos apenas_custos: ' . $e->getMessage());
+            jsonError('Não consegui salvar os custos agora. Tente de novo.', 500);
+        }
 
         jsonResponse([
             'ok' => true,
             'custo_filamento' => $custoFilamento,
             'custo_total' => $custoTotal,
             'preco' => $preco,
-            'margem_lucro' => $margemLucro
+            'margem_lucro' => $margemLucro,
+            'custos' => $custos,
+            'precos_sugeridos' => $sugeridos,
         ]);
     }
 
@@ -754,11 +795,14 @@ if ($method === 'PUT') {
             $custoEnviado = (float)($d['custo_filamento'] ?? 0.0);
             $deveAtualizar = ($custoEnviado <= 0) || $temPecas || !empty($coresValidas) || empty($raw['custo_manual']);
             if ($deveAtualizar) {
-                $custoTotalAtual = round($custoFilCalculado + $d['valor_embalagem'] + $d['valor_outros'], 2);
+                // Onda 2: custo completo (filamento + máquina + mão de obra + embalagem + outros + falhas)
+                $custosNovos = calcularCustoProduto($pdo, $id, $custoFilCalculado);
+                $custoTotalAtual = $custosNovos['custo'];
                 $precoAtual = (float)$d['preco'];
                 // Opção 1A do dono: o preço só muda quando o usuário manda (preco_manual = 0, "Usar sugerido") ou se não há preço.
                 if ($precoAtual <= 0 || (array_key_exists('preco_manual', $raw) && empty($raw['preco_manual']))) {
-                    $precoAtual = round($custoTotalAtual * (1 + ($d['margem_lucro'] / 100)), 2);
+                    $revPct = $pdo->query('SELECT revenda_pct FROM produtos WHERE id = ' . (int) $id)->fetchColumn();
+                    $precoAtual = precosSugeridos($custosNovos, (float) $d['margem_lucro'], $revPct !== null && $revPct !== false ? (float) $revPct : null, parametrosCusto($pdo))['online'];
                 }
                 $pdo->prepare("UPDATE produtos SET custo_filamento = :cf, custo_total = :ct, preco = :pr WHERE id = :id")
                     ->execute(['cf' => $custoFilCalculado, 'ct' => $custoTotalAtual, 'pr' => $precoAtual, 'id' => $id]);

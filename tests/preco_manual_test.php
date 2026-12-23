@@ -49,10 +49,12 @@ try {
         igual('2.50', $preco($trem));
     });
 
-    caso('"Usar sugerido" aplica custo x margem, com margem 0 de verdade', function () use ($pdo, $api, $dadosPut, $preco, $trem) {
+    // Onda 2: o sugerido é o preço online = custo x (1 + margem) / (1 - taxa do MP 4,99%)
+    caso('"Usar sugerido" aplica o preço online, com margem 0 de verdade', function () use ($pdo, $api, $dadosPut, $preco, $trem) {
         $r = $api('PUT', "api/produtos.php?id=$trem", ['preco_manual' => 0] + $dadosPut($trem));
         igual(200, $r['status'], $r['texto']);
-        igual((string) q($pdo, "SELECT custo_total FROM produtos WHERE id = $trem"), $preco($trem));
+        $ct = (float) q($pdo, "SELECT custo_total FROM produtos WHERE id = $trem");
+        igual(number_format(round($ct / (1 - 0.0499), 2), 2, '.', ''), $preco($trem));
     });
 
     caso('produto novo sem preço recebe o sugerido', function () use ($pdo, $api, $preco) {
@@ -61,7 +63,7 @@ try {
         $id = (int) $r['json']['id'];
         $ct = (float) q($pdo, "SELECT custo_total FROM produtos WHERE id = $id");
         verdadeiro($ct > 0);
-        igual(number_format($ct * 2, 2, '.', ''), $preco($id));
+        igual(number_format(round($ct * 2 / (1 - 0.0499), 2), 2, '.', ''), $preco($id));
     });
 } finally {
     ($srv['parar'])();
