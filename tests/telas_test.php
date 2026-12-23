@@ -184,7 +184,7 @@ try {
     caso('feira: campo Local, custos e resultado em cada feira, botão de rateio padrão', function () use ($srv) {
         verdadeiro(str_contains(pedeApi($srv, 'GET', 'feira.php')['texto'], 'id="feiLocal"'), 'campo Local');
         $js = pedeApi($srv, 'GET', 'assets/js/feira.js')['texto'];
-        foreach (["local: \$('feiLocal').value", 'Custos e resultado', "acao: 'salvar'", 'rateio_feira_padrao', 'como rateio padrão', 'USUARIO.admin', 'estimado pelo preço de feira', 'b.disabled = true'] as $t) verdadeiro(str_contains($js, $t), $t);
+        foreach (["local: \$('feiLocal').value", 'Custos e resultado', "acao: 'salvar'", 'rateio_feira_padrao', 'como rateio padrão', 'USUARIO.admin', 'estimado pelo preço de feira', 'b.disabled = true', 'total / c.vendidas'] as $t) verdadeiro(str_contains($js, $t), $t);
     });
 
     caso('rateio da feira: Configurações tem o campo e a janela de custos soma no preço de feira', function () use ($srv) {

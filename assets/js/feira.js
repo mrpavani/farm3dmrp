@@ -25,7 +25,15 @@
     }
 
     const reais = v => App.fmtMoeda ? App.fmtMoeda.format(Number(v) || 0) : 'R$ ' + (Number(v) || 0).toFixed(2).replace('.', ',');
-    const numero = t => { const n = Number(String(t).trim().replace(',', '.')); return String(t).trim() === '' || !isFinite(n) ? null : n; };
+    // Mesma regra do servidor: "1.500,00" e "1.500" = 1500; "12.5" continua decimal.
+    const numero = t => {
+        let s = String(t).trim();
+        if (s === '') return null;
+        if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+        else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+        const n = Number(s);
+        return isFinite(n) ? n : null;
+    };
 
     function custoLinhaHtml(c = { descricao: '', valor: '' }) {
         return `<div class="fei-custo">
@@ -91,9 +99,11 @@
         el.querySelector('[data-totais]').innerHTML = linhas.map(l => `<div>${l}</div>`).join('');
         const usar = el.querySelector('[data-usar-rateio]');
         if (usar) {
-            usar.hidden = !(rateio > 0);
-            usar.dataset.valor = rateio;
-            usar.textContent = `Usar ${reais(rateio)} por peça como rateio padrão`;
+            // Feira que já voltou com vendas: oferece o rateio real (custos ÷ vendidas).
+            const padrao = c.vendidas > 0 ? Math.round(total / c.vendidas * 100) / 100 : rateio;
+            usar.hidden = !(padrao > 0);
+            usar.dataset.valor = padrao;
+            usar.textContent = `Usar ${reais(padrao)} por peça como rateio padrão`;
         }
     }
 

@@ -162,7 +162,9 @@ function numeroFeira($v): ?float {
     if (is_int($v) || is_float($v)) return (float) $v;
     if (!is_string($v)) return null;
     $t = trim($v);
+    // "1.500,00" e "1.500" (milhar com ponto) viram 1500; "12.5" continua decimal.
     if (str_contains($t, ',')) $t = str_replace(['.', ','], ['', '.'], $t);
+    elseif (preg_match('/^\d{1,3}(\.\d{3})+$/', $t)) $t = str_replace('.', '', $t);
     return is_numeric($t) ? (float) $t : null;
 }
 

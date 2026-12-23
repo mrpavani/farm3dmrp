@@ -116,4 +116,16 @@ try {
     ($srv['parar'])();
 }
 
+caso('valores em reais: ponto de milhar e vírgula de centavos', function () {
+    igual(1500.0, numeroFeira('1.500'), '1.500 é mil e quinhentos');
+    igual(1500.0, numeroFeira('1.500,00'), '1.500,00');
+    igual(1234567.0, numeroFeira('1.234.567'), 'vários milhares');
+    igual(50.0, numeroFeira('50,00'), '50,00');
+    igual(12.5, numeroFeira('12.5'), '12.5 continua decimal');
+    igual(1.25, numeroFeira('1.25'), '1.25 continua decimal');
+    igual(null, numeroFeira('abc'), 'texto');
+    $js = file_get_contents(RAIZ_FARM . '/assets/js/feira.js');
+    verdadeiro(str_contains($js, '(\\.\\d{3})+$'), 'a tela usa a mesma regra do milhar');
+});
+
 fim();
