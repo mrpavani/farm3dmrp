@@ -115,4 +115,46 @@ caso('devolver feira inexistente', function () use ($pdo) {
     igual('Não há nada na feira de 28/12/2026.', erroFeira(fn() => devolverFeiraTela($pdo, '2026-12-28', [], null)));
 });
 
+// Rotas
+$id = cenarioFeira($pdo);
+$srv = servidorDeTeste($pdo);
+try {
+    caso('rota completa', function () use ($srv, $id) {
+        $g = pedeApi($srv, 'GET', 'api/feira.php');
+        igual(200, $g['status'], $g['texto']);
+        igual(2, count($g['json']['disponiveis']));
+        igual([], $g['json']['abertas']);
+        $l = pedeApi($srv, 'POST', 'api/feira.php', ['acao' => 'levar', 'data' => '2026-12-27', 'nome' => 'Benedito',
+            'itens' => [['variante_id' => $id['azul'], 'qtd' => 2]]]);
+        igual(200, $l['status'], $l['texto']);
+        igual(2, $l['json']['levados']);
+        $g = pedeApi($srv, 'GET', 'api/feira.php');
+        igual('Benedito', $g['json']['abertas'][0]['nome']);
+        $d = pedeApi($srv, 'POST', 'api/feira.php', ['acao' => 'devolver', 'data' => '2026-12-27',
+            'voltaram' => [['variante_id' => $id['azul'], 'qtd' => 1]]]);
+        igual(200, $d['status'], $d['texto']);
+        igual(1, $d['json']['vendidas_total']);
+        igual('Benedito', pedeApi($srv, 'GET', 'api/feira.php')['json']['passadas'][0]['nome']);
+    });
+
+    caso('rota recusa falta', function () use ($srv, $id) {
+        $l = pedeApi($srv, 'POST', 'api/feira.php', ['acao' => 'levar', 'data' => '2026-12-28', 'nome' => '',
+            'itens' => [['variante_id' => $id['verde'], 'qtd' => 50]]]);
+        igual(400, $l['status']);
+        igual('Só há 3 disponíveis de Foguete Verde. Conte antes em Cores e contagem.', $l['json']['erro']);
+    });
+
+    caso('sem login', function () use ($srv) {
+        igual(401, pedeApi($srv, 'GET', 'api/feira.php', null, false)['status']);
+    });
+
+    caso('acao invalida', function () use ($srv) {
+        $r = pedeApi($srv, 'POST', 'api/feira.php', ['acao' => 'xyz']);
+        igual(400, $r['status']);
+        igual('Ação inválida.', $r['json']['erro']);
+    });
+} finally {
+    ($srv['parar'])();
+}
+
 fim();
