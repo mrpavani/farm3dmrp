@@ -94,4 +94,60 @@ caso('nao grava nada', function () use ($pdo) {
     igual($antes, $conta());
 });
 
+// Rotas
+$comPecas = criaProduto($pdo, ['nome' => 'Placa Orç', 'tipo' => 'composto', 'tem_embalagem' => 1, 'valor_embalagem' => 1.5, 'margem_lucro' => 80]);
+criaPeca($pdo, $comPecas, ['nome' => 'Placa', 'quantidade' => 1, 'peso_gramas' => 20, 'tempo_producao_segundos' => 600,
+    'cores' => [['cor' => 'Rosa', 'peso_gramas' => 20]]]);
+$semPecas = criaProduto($pdo, ['nome' => 'Vazio Orç', 'peso_gramas' => 0]);
+
+$srv = servidorDeTeste($pdo);
+try {
+    caso('rota lista e calcula', function () use ($srv, $comPecas) {
+        $r = pedeApi($srv, 'GET', 'api/orcamento.php');
+        igual(200, $r['status'], $r['texto']);
+        igual(73.3, $r['json']['preco_medio_geral_kg']);
+        verdadeiro(in_array($comPecas, array_map(fn($p) => (int) $p['id'], $r['json']['produtos']), true), 'produto na lista');
+        $c = pedeApi($srv, 'POST', 'api/orcamento.php', entrada(['taxa_pct' => 4.99]));
+        igual(200, $c['status'], $c['texto']);
+        igual(1558.0, (float) $c['json']['apurado']['preco_total']);
+    });
+
+    caso('rota recusa entrada ruim', function () use ($srv) {
+        $c = pedeApi($srv, 'POST', 'api/orcamento.php', entrada(['taxa_pct' => 100]));
+        igual(400, $c['status']);
+        igual('A taxa precisa ser menor que 100%.', $c['json']['erro']);
+    });
+
+    caso('sem login', function () use ($srv) {
+        igual(401, pedeApi($srv, 'GET', 'api/orcamento.php', null, false)['status']);
+    });
+
+    caso('produto preenche', function () use ($srv, $comPecas) {
+        $r = pedeApi($srv, 'GET', "api/orcamento.php?produto_id=$comPecas");
+        igual(200, $r['status'], $r['texto']);
+        igual('Placa Orç', $r['json']['nome']);
+        igual('Rosa', $r['json']['linhas'][0]['cor']);
+        igual(20.0, (float) $r['json']['linhas'][0]['gramas']);
+        igual(1, count($r['json']['linhas']));
+        igual(600, $r['json']['tempo_segundos_1un']);
+        igual(1.5, (float) $r['json']['embalagem']);
+        igual(80.0, (float) $r['json']['margem_pct']);
+    });
+
+    caso('produto sem peças', function () use ($srv, $semPecas) {
+        $r = pedeApi($srv, 'GET', "api/orcamento.php?produto_id=$semPecas");
+        igual(200, $r['status'], $r['texto']);
+        igual([], $r['json']['linhas']);
+        igual(0, $r['json']['tempo_segundos_1un']);
+    });
+
+    caso('produto inexistente', function () use ($srv) {
+        $r = pedeApi($srv, 'GET', 'api/orcamento.php?produto_id=999999');
+        igual(400, $r['status']);
+        igual('Produto não encontrado.', $r['json']['erro']);
+    });
+} finally {
+    ($srv['parar'])();
+}
+
 fim();

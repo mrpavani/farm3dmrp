@@ -88,3 +88,26 @@ function calcularOrcamento(PDO $pdo, array $e): array {
         'apurado' => $conta($filApurado),
     ];
 }
+
+// Preenche a tela com um produto cadastrado (cores, gramas e tempo de 1 un., embalagem e margem).
+function dadosDoProdutoParaOrcamento(PDO $pdo, int $id): array {
+    $st = $pdo->prepare('SELECT id, nome, tem_embalagem, valor_embalagem, valor_outros, margem_lucro FROM produtos WHERE id = :id AND ativo = 1');
+    $st->execute(['id' => $id]);
+    $p = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$p) throw new InvalidArgumentException('Produto não encontrado.');
+    $c = calcularConsumoProdutoGeral($pdo, $id, 1);
+    $linhas = [];
+    foreach ($c['cores'] as $cor) {
+        if ((float) $cor['gramas_1un'] <= 0) continue;
+        $nome = $cor['cor'] === 'Padrão / Única' ? '' : (string) $cor['cor'];
+        $linhas[] = ['cor' => $nome, 'material' => $cor['material'], 'gramas' => (float) $cor['gramas_1un']];
+    }
+    return [
+        'nome' => $p['nome'],
+        'linhas' => $linhas,
+        'tempo_segundos_1un' => (int) $c['tempo_segundos_1un'],
+        'embalagem' => (int) $p['tem_embalagem'] ? (float) $p['valor_embalagem'] : 0.0,
+        'outros' => (float) ($p['valor_outros'] ?? 0),
+        'margem_pct' => $p['margem_lucro'] === null ? 100.0 : (float) $p['margem_lucro'],
+    ];
+}
