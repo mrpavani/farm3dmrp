@@ -503,6 +503,17 @@ input, select, textarea { border-radius: 10px; }
 .fei-volta .sub-linha { grid-column: 1; }
 .fei-volta input { grid-column: 2; grid-row: 1 / 3; }
 .fei-resumo { margin: 4px 0 0; font-weight: 600; }
+.fei-cadastro { margin-top: 4px; }
+.fei-cadastro summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.fei-cad-corpo { display: grid; gap: 10px; margin-top: 10px; }
+.fei-cad-corpo .linha { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.fei-cad-corpo .linha > div { flex: 1 1 220px; min-width: 0; }
+.fei-cad-corpo .linha > .fei-curto { flex: 0 1 160px; }
+.fei-custos { display: grid; gap: 8px; }
+.fei-cad-corpo > [data-mais-custo] { justify-self: start; }
+.fei-custo { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 8px; align-items: center; }
+.fei-totais { display: grid; gap: 2px; font-size: 14px; }
+.fei-neg { color: var(--danger, #b42318); }
 
 /* Configurações (onda 2) */
 .cfg { display: grid; gap: 16px; }

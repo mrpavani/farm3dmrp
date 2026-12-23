@@ -181,6 +181,12 @@ try {
         verdadeiro(!str_contains($js, "'#pedItens input'"), 'ordem de estoque abre com o cursor na quantidade, não no preço');
     });
 
+    caso('feira: campo Local, custos e resultado em cada feira, botão de rateio padrão', function () use ($srv) {
+        verdadeiro(str_contains(pedeApi($srv, 'GET', 'feira.php')['texto'], 'id="feiLocal"'), 'campo Local');
+        $js = pedeApi($srv, 'GET', 'assets/js/feira.js')['texto'];
+        foreach (["local: \$('feiLocal').value", 'Custos e resultado', "acao: 'salvar'", 'rateio_feira_padrao', 'como rateio padrão', 'USUARIO.admin', 'estimado pelo preço de feira', 'b.disabled = true'] as $t) verdadeiro(str_contains($js, $t), $t);
+    });
+
     caso('rateio da feira: Configurações tem o campo e a janela de custos soma no preço de feira', function () use ($srv) {
         verdadeiro(str_contains(pedeApi($srv, 'GET', 'configuracoes.php')['texto'], 'id="cfg_rateio_feira_padrao"'), 'campo em Configurações');
         verdadeiro(str_contains(pedeApi($srv, 'GET', 'assets/js/configuracoes.js')['texto'], "'rateio_feira_padrao'"), 'JS de Configurações manda o rateio');

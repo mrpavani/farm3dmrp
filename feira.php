@@ -19,6 +19,10 @@ require __DIR__ . '/includes/header.php';
                 <label for="feiNome">Nome da feira</label>
                 <input type="text" id="feiNome" maxlength="200" placeholder="Ex.: Benedito Calixto">
             </div>
+            <div>
+                <label for="feiLocal">Local</label>
+                <input type="text" id="feiLocal" maxlength="200" placeholder="Ex.: Praça Benedito Calixto, Pinheiros">
+            </div>
         </div>
         <div id="feiItens" class="fei-itens"></div>
         <div class="fei-acoes">
