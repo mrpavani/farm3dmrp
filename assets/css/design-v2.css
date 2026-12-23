@@ -503,3 +503,15 @@ input, select, textarea { border-radius: 10px; }
 .fei-volta .sub-linha { grid-column: 1; }
 .fei-volta input { grid-column: 2; grid-row: 1 / 3; }
 .fei-resumo { margin: 4px 0 0; font-weight: 600; }
+
+/* Configurações (onda 2) */
+.cfg { display: grid; gap: 16px; }
+.cfg-cartao { display: grid; gap: 12px; }
+.cfg-titulo { margin: 0; font-size: 15px; }
+.cfg-campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; align-items: start; }
+.cfg-acoes { display: flex; justify-content: flex-end; }
+.cfg-impressoras { display: grid; gap: 10px; }
+.cfg-imp { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.cfg-imp > div { flex: 1 1 140px; min-width: 0; }
+.cfg-imp > .cfg-curto { flex: 0 1 110px; }
+.cfg-ativa { display: flex; gap: 6px; align-items: center; min-height: 38px; }

@@ -144,6 +144,16 @@ try {
         verdadeiro(str_contains($l[1] ?? '', 'if (botao.disabled) return'), 'segundo clique ignorado');
     });
 
+    caso('configuracoes.php responde e está no menu do admin', function () use ($srv) {
+        $r = pedeApi($srv, 'GET', 'configuracoes.php');
+        igual(200, $r['status']);
+        verdadeiro(str_contains($r['texto'], 'href="configuracoes.php"'), 'item do menu');
+        verdadeiro(str_contains($r['texto'], 'assets/js/configuracoes.js?v='), 'script com versão');
+        verdadeiro(str_contains($r['texto'], 'Mudar estes valores não troca nenhum preço já gravado.'), 'aviso fixo');
+        $js = pedeApi($srv, 'GET', 'assets/js/configuracoes.js')['texto'];
+        foreach (["acao: 'parametros'", "acao: 'impressora'", '.disabled = true'] as $t) verdadeiro(str_contains($js, $t), $t);
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');
