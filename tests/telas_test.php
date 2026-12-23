@@ -174,6 +174,12 @@ try {
         verdadeiro(str_contains(pedeApi($srv, 'GET', 'produtos.php')['texto'], 'Usar sugerido'), 'botão Usar sugerido');
     });
 
+    caso('pedido: preço do item é um campo editável', function () use ($srv) {
+        $js = pedeApi($srv, 'GET', 'assets/js/form-pedido.js')['texto'];
+        verdadeiro(str_contains($js, 'preco_unitario'), 'manda preco_unitario');
+        verdadeiro((bool) preg_match('/<input[^>]*data-role="preco"/', $js), 'campo de preço é um input');
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');

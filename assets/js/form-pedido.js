@@ -526,7 +526,9 @@ window.FormPedido = (() => {
         div.innerHTML = `
             <div class="item-linha-topo">
                 <select data-role="produto" aria-label="Produto" ${produzido > 0 ? 'disabled' : ''}>${opcoes}</select>
-                <span class="preco-item" data-role="preco" style="text-align:right;font-weight:600;">—</span>
+                <input type="number" class="preco-item" data-role="preco" aria-label="Preço de 1 unidade (R$)" title="Preço de 1 unidade. Vem do preço online do produto; pode trocar."
+                       min="0" step="0.01" inputmode="decimal" style="text-align:right;font-weight:600;max-width:110px;"
+                       value="${item && item.preco_unitario != null ? Number(item.preco_unitario).toFixed(2) : ''}">
                 <input type="number" data-role="quantidade" aria-label="Quantidade" inputmode="numeric"
                        min="1" value="${item ? item.quantidade : 1}">
                 <div style="display:flex;align-items:center;gap:4px;">
@@ -544,7 +546,9 @@ window.FormPedido = (() => {
         const sel = div.querySelector('[data-role="produto"]');
         const atualizar = async () => {
             const p = produtos.find(x => String(x.id) === sel.value);
-            div.querySelector('[data-role="preco"]').textContent = p ? App.fmtMoeda.format(p.preco) : '—';
+            // Preço do item: o gravado (ou copiado) fica; produto escolhido agora vem com o preço online
+            const campoPreco = div.querySelector('[data-role="preco"]');
+            if (!item || item.preco_unitario == null) campoPreco.value = p ? Number(p.preco || 0).toFixed(2) : '';
             if (p && !(p.id in detalhes)) {
                 div._configCores = null;
                 div._carregandoCores = true;
@@ -564,6 +568,7 @@ window.FormPedido = (() => {
         });
 
         div.querySelector('[data-role="quantidade"]').addEventListener('input', atualizarResumo);
+        div.querySelector('[data-role="preco"]').addEventListener('input', atualizarResumo);
 
         const btnDuplicar = div.querySelector('.btn-duplicar-item');
         if (btnDuplicar) {
@@ -578,6 +583,8 @@ window.FormPedido = (() => {
                     produto_id: parseInt(prodId, 10),
                     quantidade: qtd
                 };
+                const precoCopia = div.querySelector('[data-role="preco"]').value.trim();
+                if (precoCopia !== '') copiaItem.preco_unitario = Number(precoCopia);
                 if (div._configCores) {
                     if (div._configCores.tipo === 'receita') {
                         copiaItem.produto_variante_id = div._configCores.varianteId;
@@ -634,7 +641,7 @@ window.FormPedido = (() => {
             if (!p || q <= 0) return;
             itens++;
             unidades += q;
-            valor += q * Number(p.preco);
+            valor += q * (parseFloat(div.querySelector('[data-role="preco"]').value) || 0);
 
             const t1 = Number(p.tempo_producao_segundos) || 0;
             const w1 = Number(p.peso_gramas) || 0;
@@ -806,7 +813,9 @@ window.FormPedido = (() => {
         const semProduto = linhas.find(d => !d.querySelector('[data-role="produto"]').value);
         if (semProduto) return erro('Selecione o produto em todas as linhas.', semProduto.querySelector('select'));
         const qtdInvalida = linhas.find(d => !(parseInt(d.querySelector('[data-role="quantidade"]').value, 10) > 0));
-        if (qtdInvalida) return erro('As quantidades devem ser maiores que zero.', qtdInvalida.querySelector('input'));
+        if (qtdInvalida) return erro('As quantidades devem ser maiores que zero.', qtdInvalida.querySelector('[data-role="quantidade"]'));
+        const precoInvalido = linhas.find(d => { const v = d.querySelector('[data-role="preco"]').value.trim(); return v !== '' && !(Number(v) >= 0); });
+        if (precoInvalido) return erro('O preço do item não pode ser negativo.', precoInvalido.querySelector('[data-role="preco"]'));
         if (!$('pedEntrega').value) {
             return erro(tipo === 'estoque' ? 'Informe até quando a produção deve ser concluída.' : 'Informe a data prometida de entrega.', $('pedEntrega'));
         }
@@ -825,6 +834,8 @@ window.FormPedido = (() => {
                 quantidade: parseInt(div.querySelector('[data-role="quantidade"]').value, 10),
             };
             if (div.dataset.itemId) item.id = parseInt(div.dataset.itemId, 10);
+            const precoDigitado = div.querySelector('[data-role="preco"]').value.trim();
+            if (precoDigitado !== '') item.preco_unitario = Number(precoDigitado);
 
             const cfg = div._configCores;
             if (p && cfg) {

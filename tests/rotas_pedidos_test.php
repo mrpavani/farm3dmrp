@@ -272,6 +272,62 @@ try {
             'itens' => [['id' => (int) $it['id'], 'produto_id' => $heli, 'quantidade' => 2, 'cor_variacao' => str_repeat('Peça: Vermelho | ', 20)]]]);
         igual(200, $r['status'], $r['texto']);
     });
+    // Onda 2: o item vem com o preço online do produto e o usuário pode trocar o valor.
+    $precoItem = fn(int $pedidoId) => (string) q($pdo, "SELECT preco_unitario FROM pedido_itens WHERE pedido_id = $pedidoId ORDER BY id LIMIT 1");
+    $editar = function (int $p, array $item) use ($srv, $pdo) {
+        return pedeApi($srv, 'PUT', "api/pedidos.php?id=$p", [
+            'data_pedido' => date('Y-m-d'), 'data_entrega_prometida' => date('Y-m-d', strtotime('+5 days')),
+            'cliente_id' => (int) q($pdo, "SELECT cliente_id FROM pedidos WHERE id = $p"), 'itens' => [$item]]);
+    };
+
+    caso('item novo vem com o preço online', function () use ($novoPedido, $precoItem, $chaveiro) {
+        $p = $novoPedido([['produto_id' => $chaveiro, 'quantidade' => 1, 'cor_variacao' => 'Azul']]);
+        igual('10.00', $precoItem($p));
+    });
+
+    caso('item novo com preço digitado grava o digitado (0 aceito)', function () use ($novoPedido, $precoItem, $chaveiro) {
+        igual('7.50', $precoItem($novoPedido([['produto_id' => $chaveiro, 'quantidade' => 1, 'cor_variacao' => 'Azul', 'preco_unitario' => '7,5']])));
+        igual('0.00', $precoItem($novoPedido([['produto_id' => $chaveiro, 'quantidade' => 1, 'cor_variacao' => 'Azul', 'preco_unitario' => 0]])));
+    });
+
+    caso('editar sem mandar preço mantém o antigo mesmo com produto reajustado', function () use ($pdo, $novoPedido, $itensDe, $precoItem, $editar) {
+        $prod = criaProduto($pdo, ['nome' => 'Copo ' . bin2hex(random_bytes(2)), 'preco' => 40]);
+        $p = $novoPedido([['produto_id' => $prod, 'quantidade' => 1]]);
+        $pdo->exec("UPDATE produtos SET preco = 60 WHERE id = $prod");
+        $it = $itensDe($p)[0];
+        $r = $editar($p, ['id' => (int) $it['id'], 'produto_id' => $prod, 'quantidade' => 3]);
+        igual(200, $r['status'], $r['texto']);
+        igual('40.00', $precoItem($p));
+        $r = $editar($p, ['id' => (int) $it['id'], 'produto_id' => $prod, 'quantidade' => 3, 'preco_unitario' => 35.5]);
+        igual(200, $r['status'], $r['texto']);
+        igual('35.50', $precoItem($p), 'preço mandado na edição vale');
+    });
+
+    caso('trocar o produto sem mandar preço pega o online do novo', function () use ($pdo, $novoPedido, $itensDe, $precoItem, $editar) {
+        $a = criaProduto($pdo, ['nome' => 'Prato ' . bin2hex(random_bytes(2)), 'preco' => 20]);
+        $b = criaProduto($pdo, ['nome' => 'Tigela ' . bin2hex(random_bytes(2)), 'preco' => 33]);
+        $p = $novoPedido([['produto_id' => $a, 'quantidade' => 1, 'preco_unitario' => 15]]);
+        $it = $itensDe($p)[0];
+        $r = $editar($p, ['id' => (int) $it['id'], 'produto_id' => $b, 'quantidade' => 1]);
+        igual(200, $r['status'], $r['texto']);
+        igual('33.00', $precoItem($p));
+    });
+
+    caso('preço negativo ou texto dá 400 e nada grava', function () use ($pdo, $srv, $hoje, $novoPedido, $itensDe, $precoItem, $editar, $chaveiro) {
+        $antes = (int) q($pdo, 'SELECT COUNT(*) FROM pedidos');
+        foreach ([-1, 'abc', [1]] as $ruim) {
+            $r = pedeApi($srv, 'POST', 'api/pedidos.php', ['tipo' => 'venda', 'data_pedido' => $hoje, 'data_entrega_prometida' => date('Y-m-d', strtotime('+5 days')),
+                'cliente_novo' => ['nome' => 'X'], 'itens' => [['produto_id' => $chaveiro, 'quantidade' => 1, 'cor_variacao' => 'Azul', 'preco_unitario' => $ruim]]]);
+            igual(400, $r['status'], $r['texto']);
+            igual('Preço inválido no item Chaveiro.', $r['json']['erro'] ?? $r['texto']);
+        }
+        igual($antes, (int) q($pdo, 'SELECT COUNT(*) FROM pedidos'), 'nenhum pedido criado');
+        $p = $novoPedido([['produto_id' => $chaveiro, 'quantidade' => 1, 'cor_variacao' => 'Azul']]);
+        $it = $itensDe($p)[0];
+        $r = $editar($p, ['id' => (int) $it['id'], 'produto_id' => $chaveiro, 'quantidade' => 2, 'cor_variacao' => 'Azul', 'preco_unitario' => -3]);
+        igual(400, $r['status'], $r['texto']);
+        igual(['10.00', '1'], [$precoItem($p), (string) q($pdo, "SELECT quantidade FROM pedido_itens WHERE id = {$it['id']}")], 'edição não gravou nada');
+    });
 } finally {
     ($srv['parar'])();
 }

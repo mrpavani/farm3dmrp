@@ -148,15 +148,43 @@ function variacaoDoCorpo(PDO $pdo, int $produtoId, array $item): array {
     return [$corVariacao === null ? null : mb_substr($corVariacao, 0, 255), $variacoesJson];
 }
 
+// Preço do item mandado pelo usuário (onda 2): null = não veio (usa a regra de sempre).
+// Aceita "7,5". Negativo, texto ou lista: null de volta em $invalido = true.
+function precoDoCorpo(array $item, bool &$invalido = false): ?float {
+    $invalido = false;
+    if (!array_key_exists('preco_unitario', $item) || $item['preco_unitario'] === null || $item['preco_unitario'] === '') return null;
+    $v = $item['preco_unitario'];
+    if (is_string($v)) $v = str_replace(',', '.', trim($v));
+    if ((!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) || !is_finite((float) $v) || (float) $v < 0) {
+        $invalido = true;
+        return null;
+    }
+    return round((float) $v, 2);
+}
+
+// Confere o preço de todos os itens antes de gravar qualquer coisa: 400 "Preço inválido no item X."
+function validarPrecosDosItens(PDO $pdo, array $itens): void {
+    foreach ($itens as $item) {
+        if (!is_array($item)) continue;
+        $invalido = false;
+        precoDoCorpo($item, $invalido);
+        if (!$invalido) continue;
+        $st = $pdo->prepare('SELECT nome FROM produtos WHERE id = :id');
+        $st->execute(['id' => (int) ($item['produto_id'] ?? 0)]);
+        jsonError('Preço inválido no item ' . ($st->fetchColumn() ?: 'sem produto') . '.');
+    }
+}
+
 // Item novo: sempre sem nada pronto e sem reserva (a reserva é um clique).
-function inserirItemDoPedido(PDO $pdo, int $pedidoId, int $produtoId, int $qtd, ?string $corVariacao, ?string $variacoesJson): int {
+// Preço: o digitado pelo usuário ou, sem ele, o preço online do produto.
+function inserirItemDoPedido(PDO $pdo, int $pedidoId, int $produtoId, int $qtd, ?string $corVariacao, ?string $variacoesJson, ?float $preco = null): int {
     $pdo->prepare("
         INSERT INTO pedido_itens (pedido_id, produto_id, preco_unitario, cor_variacao, variacoes_json, quantidade, quantidade_estoque, quantidade_produzida)
         VALUES (:pedido_id, :produto_id, :preco_unitario, :cor_variacao, :variacoes_json, :quantidade, 0, 0)
     ")->execute([
         'pedido_id' => $pedidoId,
         'produto_id' => $produtoId,
-        'preco_unitario' => precoAtualProduto($pdo, $produtoId),
+        'preco_unitario' => $preco ?? precoAtualProduto($pdo, $produtoId),
         'cor_variacao' => $corVariacao,
         'variacoes_json' => $variacoesJson,
         'quantidade' => $qtd,
@@ -361,6 +389,7 @@ if ($method === 'GET') {
 if ($method === 'POST') {
     $b = readJsonBody();
     validarCabecalho($b);
+    validarPrecosDosItens($pdo, $b['itens']);
 
     $pdo->beginTransaction();
     try {
@@ -386,7 +415,7 @@ if ($method === 'POST') {
         foreach ($b['itens'] as $item) {
             $produtoId = (int) $item['produto_id'];
             [$corVariacao, $variacoesJson] = variacaoDoCorpo($pdo, $produtoId, $item);
-            $itemId = inserirItemDoPedido($pdo, $pedidoId, $produtoId, (int) $item['quantidade'], $corVariacao, $variacoesJson);
+            $itemId = inserirItemDoPedido($pdo, $pedidoId, $produtoId, (int) $item['quantidade'], $corVariacao, $variacoesJson, precoDoCorpo($item));
             vincularVarianteNoItem($pdo, $itemId, $produtoId, $item, $corVariacao);
         }
 
@@ -416,6 +445,7 @@ if ($method === 'PUT') {
     if (!$id) jsonError('Informe o id do pedido.');
     $b = readJsonBody();
     validarCabecalho($b);
+    validarPrecosDosItens($pdo, $b['itens']);
 
     $pdo->beginTransaction();
     try {
@@ -463,7 +493,7 @@ if ($method === 'PUT') {
             [$corVariacao, $variacoesJson] = variacaoDoCorpo($pdo, $produtoId, $item);
 
             if (!$itemId) {
-                $novoId = inserirItemDoPedido($pdo, $id, $produtoId, $qtd, $corVariacao, $variacoesJson);
+                $novoId = inserirItemDoPedido($pdo, $id, $produtoId, $qtd, $corVariacao, $variacoesJson, precoDoCorpo($item));
                 $itensFinais[] = ['id' => $novoId, 'quantidade' => $qtd];
                 $revincular[$novoId] = [$produtoId, $item, $corVariacao];
                 continue;
@@ -511,8 +541,10 @@ if ($method === 'PUT') {
                 'quantidade' => $qtd,
                 'id' => $itemId,
             ];
-            if ($mudouProduto) {
-                $updComPreco->execute($dados + ['preco_unitario' => precoAtualProduto($pdo, $produtoId)]);
+            // Preço: o mandado pelo usuário; sem ele, troca de produto pega o online do novo; senão fica o gravado.
+            $precoMandado = precoDoCorpo($item);
+            if ($precoMandado !== null || $mudouProduto) {
+                $updComPreco->execute($dados + ['preco_unitario' => $precoMandado ?? precoAtualProduto($pdo, $produtoId)]);
             } else {
                 $updStmt->execute($dados);
             }
