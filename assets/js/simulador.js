@@ -11,6 +11,11 @@
     };
 
     function situacao(p) {
+        if (p.cortado) return '<span class="sim-tag sim-ruim">Conta incompleta (fila grande demais)</span>';
+        if (p.sem_tempo) return '<span class="sim-tag sim-ruim">Falta tempo de impressão no cadastro</span>';
+        if (p.atraso_antes !== undefined && p.atraso_dias > p.atraso_antes) {
+            return `<span class="sim-tag sim-ruim">Passa a atrasar ${p.atraso_dias - p.atraso_antes} dia${p.atraso_dias - p.atraso_antes > 1 ? 's' : ''} se aceitar</span>`;
+        }
         if (p.sem_lugar > 0) return `<span class="sim-tag sim-ruim">${p.sem_lugar} peça(s) sem impressora</span>`;
         if (!p.pronto) return '<span class="sim-tag">Nada a imprimir</span>';
         if (!p.entrega) return '<span class="sim-tag">Sem data</span>';

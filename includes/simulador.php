@@ -74,8 +74,21 @@ function pedidosParaSimular(PDO $pdo, ?array $extra, array &$avisos = []): array
     ")->fetchAll(PDO::FETCH_ASSOC);
 
     $cache = [];
-    $daUnidade = function (int $pid) use ($pdo, &$cache, &$avisos): array {
-        return $cache[$pid] ??= trabalhosDeUmaUnidade($pdo, $pid, $avisos);
+    $semTempo = [];
+    $daUnidade = function (int $pid) use ($pdo, &$cache, &$avisos, &$semTempo): array {
+        if (!isset($cache[$pid])) {
+            $antes = count($avisos);
+            $cache[$pid] = trabalhosDeUmaUnidade($pdo, $pid, $avisos);
+            $semTempo[$pid] = count(array_filter(array_slice($avisos, $antes), fn($a) => str_contains($a, 'sem tempo'))) > 0;
+        }
+        return $cache[$pid];
+    };
+    // Monta no máximo o limite + 1 por pedido: o resto não seria simulado e só gastaria memória.
+    $empilhar = function (array &$ped, array $un, int $vezes): void {
+        for ($i = 0; $i < $vezes; $i++) {
+            if (count($ped['trabalhos']) + count($un) > SIMULADOR_MAX_TRABALHOS + 1) { $ped['cortado'] = true; return; }
+            array_push($ped['trabalhos'], ...$un);
+        }
     };
     $comProduto = fn(array $ts, string $produto) => array_map(fn($t) => ['peca' => $t['peca'] === $produto ? $produto : "$produto · {$t['peca']}"] + $t, $ts);
 
@@ -85,10 +98,11 @@ function pedidosParaSimular(PDO $pdo, ?array $extra, array &$avisos = []): array
         if (!isset($pedidos[$id])) {
             $titulo = $r['tipo'] === 'estoque' ? "Ordem de estoque #$id" : "#$id · " . ($r['cliente'] ?: 'sem cliente');
             $pedidos[$id] = ['pedido_id' => $id, 'titulo' => $titulo, 'tipo' => $r['tipo'], 'entrega' => $r['data_entrega_prometida'],
-                'criado' => (string) $r['data_pedido'], 'trabalhos' => []];
+                'criado' => (string) $r['data_pedido'], 'trabalhos' => [], 'cortado' => false, 'sem_tempo' => false];
         }
         $un = $comProduto($daUnidade((int) $r['produto_id']), $r['produto']);
-        for ($i = 0; $i < (int) $r['falta']; $i++) array_push($pedidos[$id]['trabalhos'], ...$un);
+        if ($semTempo[(int) $r['produto_id']]) $pedidos[$id]['sem_tempo'] = true;
+        $empilhar($pedidos[$id], $un, (int) $r['falta']);
     }
     $lista = array_values($pedidos);
 
@@ -98,10 +112,11 @@ function pedidosParaSimular(PDO $pdo, ?array $extra, array &$avisos = []): array
         $nome = $st->fetchColumn();
         if ($nome === false) throw new InvalidArgumentException('Produto não encontrado.');
         $un = $comProduto($daUnidade((int) $extra['produto_id']), $nome);
-        $trab = [];
-        for ($i = 0; $i < $extra['quantidade']; $i++) array_push($trab, ...$un);
-        $lista[] = ['pedido_id' => 0, 'titulo' => "Simulação: {$extra['quantidade']} × $nome", 'tipo' => 'simulacao',
-            'entrega' => $extra['entrega'] ?? null, 'criado' => date('Y-m-d'), 'trabalhos' => $trab];
+        $sim = ['pedido_id' => 0, 'titulo' => "Simulação: {$extra['quantidade']} × $nome", 'tipo' => 'simulacao',
+            'entrega' => $extra['entrega'] ?? null, 'criado' => date('Y-m-d'), 'trabalhos' => [], 'cortado' => false,
+            'sem_tempo' => $semTempo[(int) $extra['produto_id']]];
+        $empilhar($sim, $un, $extra['quantidade']);
+        $lista[] = $sim;
     }
     return $lista;
 }
@@ -121,14 +136,19 @@ function proximoInicio(DateTimeImmutable $t, int $ini, int $fim): DateTimeImmuta
     return $dia < $t ? $dia->modify('+1 day') : $dia;
 }
 
+// Ordem da fila: entrega mais cedo, sem data depois, estoque por último; na mesma data o simulado vem depois dos reais.
+function ordenarPedidos(array $pedidos): array {
+    $chave = fn($p) => [$p['tipo'] === 'estoque' ? 1 : 0, $p['entrega'] === null ? 1 : 0, (string) $p['entrega'],
+        $p['tipo'] === 'simulacao' ? 1 : 0, $p['criado'], $p['pedido_id']];
+    usort($pedidos, fn($a, $b) => $chave($a) <=> $chave($b));
+    return $pedidos;
+}
+
 // Reparte (função pura). Ordem: entrega mais cedo, sem data depois, estoque por último; peças mais longas primeiro.
 function repartir(array $pedidos, array $impressoras, DateTimeImmutable $agora, string $inicio, string $fim): array {
     $ini = minutosDoHorario($inicio);
     $fimM = minutosDoHorario($fim);
-    // Na mesma data, o pedido simulado fica depois dos reais (eles já foram prometidos).
-    $chave = fn($p) => [$p['tipo'] === 'estoque' ? 1 : 0, $p['entrega'] === null ? 1 : 0, (string) $p['entrega'],
-        $p['tipo'] === 'simulacao' ? 1 : 0, $p['criado'], $p['pedido_id']];
-    usort($pedidos, fn($a, $b) => $chave($a) <=> $chave($b));
+    $pedidos = ordenarPedidos($pedidos);
 
     $imps = [];
     foreach (array_values($impressoras) as $i) {
@@ -168,7 +188,8 @@ function repartir(array $pedidos, array $impressoras, DateTimeImmutable $agora, 
             $atraso = max(0, $dias);
         }
         $saidaPedidos[] = ['pedido_id' => $p['pedido_id'], 'titulo' => $p['titulo'], 'tipo' => $p['tipo'], 'entrega' => $p['entrega'],
-            'pronto' => $pronto ? $fmt($pronto) : null, 'atraso_dias' => $atraso, 'sem_lugar' => $semLugar, 'trabalhos' => count($trabalhos)];
+            'pronto' => $pronto ? $fmt($pronto) : null, 'atraso_dias' => $atraso, 'sem_lugar' => $semLugar, 'trabalhos' => count($trabalhos),
+            'cortado' => (bool) ($p['cortado'] ?? false), 'sem_tempo' => (bool) ($p['sem_tempo'] ?? false)];
     }
 
     return [
@@ -202,19 +223,29 @@ function simular(PDO $pdo, array $opcoes, ?DateTimeImmutable $agora = null): arr
     }
 
     $avisos = [];
-    $pedidos = pedidosParaSimular($pdo, $extra, $avisos);
+    // Corta na ordem da fila: o que vem primeiro fica inteiro; o pedido que perde impressões fica marcado.
+    $pedidos = ordenarPedidos(pedidosParaSimular($pdo, $extra, $avisos));
     $total = 0;
     foreach ($pedidos as $k => $p) {
         $cabe = max(0, SIMULADOR_MAX_TRABALHOS - $total);
-        if (count($p['trabalhos']) > $cabe) {
+        if (count($p['trabalhos']) > $cabe || !empty($p['cortado'])) {
+            usort($p['trabalhos'], fn($a, $b) => $b['segundos'] <=> $a['segundos']);
             $pedidos[$k]['trabalhos'] = array_slice($p['trabalhos'], 0, $cabe);
-            $avisos['corte'] = 'Fila grande demais: simulei só as primeiras ' . SIMULADOR_MAX_TRABALHOS . ' impressões.';
+            $pedidos[$k]['cortado'] = true;
+            $avisos['corte'] = 'Fila grande demais: simulei só as primeiras ' . SIMULADOR_MAX_TRABALHOS . ' impressões. Pedidos marcados como "Conta incompleta" ficaram de fora em parte.';
         }
         $total += count($pedidos[$k]['trabalhos']);
     }
     $ativas = array_values(array_filter(listarImpressoras($pdo), fn($i) => (int) $i['ativa'] === 1));
     if (!$ativas) $avisos[] = 'Nenhuma impressora ativa em Configurações.';
     $r = repartir($pedidos, $ativas, $agora, $inicio, $fim);
+    // Com "e se": atraso de cada pedido real sem a simulação, para mostrar quem passa a atrasar.
+    if ($extra !== null) {
+        $sem = repartir(array_values(array_filter($pedidos, fn($p) => $p['pedido_id'] !== 0)), $ativas, $agora, $inicio, $fim);
+        $antes = array_column($sem['pedidos'], 'atraso_dias', 'pedido_id');
+        foreach ($r['pedidos'] as &$p) if ($p['pedido_id'] !== 0) $p['atraso_antes'] = $antes[$p['pedido_id']] ?? 0;
+        unset($p);
+    }
     $r['avisos'] = array_values(array_unique($avisos));
     $r['agora'] = $agora->format('Y-m-d H:i');
     return $r;

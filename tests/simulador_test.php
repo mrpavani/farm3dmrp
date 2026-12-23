@@ -161,4 +161,38 @@ caso('simular valida o e se e não grava nada', function () use ($pdo, $agora) {
     }
 });
 
+caso('fila grande: corta depois de ordenar e marca o pedido cortado', function () use ($pdo, $agora) {
+    $pdo->exec("UPDATE pedidos SET status = 'cancelado'");
+    $p = criaProduto($pdo, ['nome' => 'Mini', 'tempo_producao_segundos' => 60]);
+    criaPedido($pdo, ['tipo' => 'estoque', 'data_entrega_prometida' => '2026-12-29', 'itens' => [['produto_id' => $p, 'quantidade' => 1990]]]);
+    $v = criaPedido($pdo, ['data_entrega_prometida' => '2026-12-29', 'itens' => [['produto_id' => $p, 'quantidade' => 30]]]);
+    $r = simular($pdo, [], $agora);
+    $venda = pedidoDe($r, $v);
+    igual(30, $venda['trabalhos'], 'venda não perde peça para a ordem de estoque');
+    igual(false, $venda['cortado']);
+    $estoque = array_values(array_filter($r['pedidos'], fn($x) => $x['tipo'] === 'estoque'))[0];
+    igual(true, $estoque['cortado']);
+    igual(1970, $estoque['trabalhos']);
+});
+
+caso('e se: diz quais pedidos reais passam a atrasar', function () use ($pdo) {
+    $pdo->exec("UPDATE pedidos SET status = 'cancelado'");
+    $pdo->exec("UPDATE impressoras SET ativa = 0 WHERE nome <> 'A1'");
+    $p = criaProduto($pdo, ['nome' => 'Grande', 'tempo_producao_segundos' => 10 * 3600]);
+    $v = criaPedido($pdo, ['data_entrega_prometida' => '2026-12-28', 'itens' => [['produto_id' => $p, 'quantidade' => 1]]]);
+    $r = simular($pdo, ['extra' => ['produto_id' => $p, 'quantidade' => 1, 'entrega' => '2026-12-27']], new DateTimeImmutable('2026-12-28 09:00:00'));
+    $pdo->exec('UPDATE impressoras SET ativa = 1');
+    $real = pedidoDe($r, $v);
+    igual(0, $real['atraso_antes']);
+    verdadeiro($real['atraso_dias'] > 0, 'atrasa com a simulação');
+});
+
+caso('peça sem tempo: o pedido avisa em vez de parecer pronto', function () use ($pdo, $agora) {
+    $pdo->exec("UPDATE pedidos SET status = 'cancelado'");
+    $p = criaProduto($pdo, ['nome' => 'Sem T', 'tipo' => 'composto']);
+    criaPeca($pdo, $p, ['nome' => 'Tampa', 'tempo_producao_segundos' => 0]);
+    $v = criaPedido($pdo, ['data_entrega_prometida' => '2026-12-29', 'itens' => [['produto_id' => $p, 'quantidade' => 1]]]);
+    igual(true, pedidoDe(simular($pdo, [], $agora), $v)['sem_tempo']);
+});
+
 fim();
