@@ -131,6 +131,15 @@ try {
         verdadeiro((bool) preg_match('/function agendar\([^)]*\)\s*\{(.*?)\n    \}/s', $js, $a) && !str_contains($a[1], 'guardarPrefs'), 'preencher produto não grava preferências');
     });
 
+    caso('feira.php responde e está no menu', function () use ($srv) {
+        $r = pedeApi($srv, 'GET', 'feira.php');
+        igual(200, $r['status']);
+        verdadeiro(str_contains($r['texto'], 'href="feira.php"'), 'item do menu');
+        verdadeiro(str_contains($r['texto'], 'assets/js/feira.js?v='), 'script com versão');
+        $js = pedeApi($srv, 'GET', 'assets/js/feira.js')['texto'];
+        foreach (["acao: 'levar'", "acao: 'devolver'", 'Vão contar como vendidas'] as $t) verdadeiro(str_contains($js, $t), $t);
+    });
+
     caso('pedidos.js e form-pedido.js publicados falam a base nova', function () use ($srv) {
         $js = pedeApi($srv, 'GET', 'assets/js/pedidos.js')['texto'];
         verdadeiro(str_contains($js, 'consumo_cores_futuro'), 'DEF-11 consumo_cores_futuro');

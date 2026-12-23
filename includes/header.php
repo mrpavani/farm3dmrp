@@ -24,6 +24,7 @@ $icones = [
     'dashboard' => '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
     'sair'      => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
     'orcamento' => '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 19h.01M12 19h4"/>',
+    'feira'     => '<path d="M3 10h18l-2-6H5z"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/>',
     'menu'      => '<path d="M4 6h16M4 12h16M4 18h16"/>',
 ];
 function icone(string $nome, array $icones): string {
@@ -36,6 +37,7 @@ $menu = [
         'pedidos.php' => ['Pedidos', 'pedido'],
         'fabrica.php' => ['Painel da Fábrica', 'fabrica'],
         'orcamento.php' => ['Orçamento', 'orcamento'],
+        'feira.php' => ['Feira', 'feira'],
     ],
     'Cadastros' => [
         'clientes.php' => ['Clientes', 'clientes'],
